@@ -104,6 +104,8 @@ pub struct MonitorWallpaperAssignment {
 pub struct AppSettings {
     /// Schema version for forward migrations.
     pub version: u32,
+    /// UI language code (`"en"` for English, `"zh-CN"` for Simplified Chinese).
+    pub language: String,
     /// Quality preset identifier (`"low"`, `"medium"`, `"high"`, `"ultra"`, or `"custom"`).
     pub quality_preset: String,
     /// Target live wallpaper framerate (`1..=240`, default `30`).
@@ -199,6 +201,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             version: SETTINGS_SCHEMA_VERSION,
+            language: "en".to_string(),
             quality_preset: "high".to_string(),
             target_fps: 30,
             render_scale_percent: 100,
@@ -514,6 +517,11 @@ impl AppSettings {
 
     /// Clamps numeric fields and normalizes quality/shadow strings into valid ranges.
     pub fn sanitize(&mut self) {
+        let language = self.language.trim().to_ascii_lowercase();
+        self.language = match language.as_str() {
+            "zh-cn" | "zh_cn" | "zh" | "zh-hans" => "zh-CN".to_string(),
+            _ => "en".to_string(),
+        };
         self.target_fps = self.target_fps.clamp(1, 240);
         self.render_scale_percent = self.render_scale_percent.clamp(50, 100);
         self.particle_density_percent = self.particle_density_percent.clamp(25, 100);
@@ -801,5 +809,27 @@ mod tests {
         let explicit = cfg.explicit_display_override_for_path(wp).unwrap();
         assert_eq!(explicit.alignment, "cover");
         assert!((explicit.playback_speed - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn old_settings_without_language_default_to_english_and_zh_cn_persists() {
+        let legacy: AppSettings = serde_json::from_str(r#"{"target_fps": 45}"#).unwrap();
+        assert_eq!(legacy.language, "en");
+
+        let mut cfg = AppSettings {
+            language: "zh-cn".to_string(),
+            ..AppSettings::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.language, "zh-CN");
+        let roundtrip: AppSettings = serde_json::from_str(&cfg.to_pretty_json().unwrap()).unwrap();
+        assert_eq!(roundtrip.language, "zh-CN");
+
+        let mut invalid = AppSettings {
+            language: "français".to_string(),
+            ..AppSettings::default()
+        };
+        invalid.sanitize();
+        assert_eq!(invalid.language, "en");
     }
 }

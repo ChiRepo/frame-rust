@@ -184,6 +184,9 @@ pub enum UiRequest {
         playlist_favorites_only: Option<bool>,
         /// Shuffle playlist rotation order.
         playlist_shuffle: Option<bool>,
+        /// UI language code (`"en"` or `"zh-CN"`).
+        #[serde(default)]
+        language: Option<String>,
         /// Optional manual WE `assets/` path override.
         we_assets_override: Option<String>,
         /// Extra custom library directories.
@@ -476,6 +479,8 @@ pub struct UiComboOption {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSettingsDto {
+    /// UI language code (`"en"` or `"zh-CN"`).
+    pub language: String,
     /// Quality preset identifier (`"low"`, `"medium"`, `"high"`, `"ultra"`, or `"custom"`).
     pub quality_preset: String,
     /// Target FPS (`1..=240`).
@@ -545,6 +550,7 @@ pub struct UiSettingsDto {
 impl From<&AppSettings> for UiSettingsDto {
     fn from(s: &AppSettings) -> Self {
         Self {
+            language: s.language.clone(),
             quality_preset: s.quality_preset.clone(),
             target_fps: s.target_fps,
             render_scale_percent: s.render_scale_percent,
@@ -1068,9 +1074,15 @@ pub fn build_monitor_items(monitors: &[MonitorInfo], settings: &AppSettings) -> 
                 .assignment_for_monitor(&m.device_name)
                 .map(|a| a.wallpaper_path.to_string_lossy().into_owned());
             let dpi_percent = ((m.dpi_x as f32 / 96.0) * 100.0).round().max(50.0) as u32;
+            let number = (idx + 1).to_string();
             UiMonitorItem {
                 device_name: m.device_name.clone(),
-                label: format!("Display {}", idx + 1),
+                label: crate::i18n::tr_fmt(
+                    &settings.language,
+                    "monitor.displayName",
+                    "Display {number}",
+                    &[("number", number.as_str())],
+                ),
                 is_primary: m.is_primary,
                 x: m.bounds.left,
                 y: m.bounds.top,

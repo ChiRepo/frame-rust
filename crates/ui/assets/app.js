@@ -1,6 +1,213 @@
 (() => {
   "use strict";
 
+  const DEFAULT_LANGUAGE = "en";
+  const i18n = {
+    language: DEFAULT_LANGUAGE,
+    requested: DEFAULT_LANGUAGE,
+    translations: null,
+    loading: null,
+    defaults: new WeakMap(),
+    captured: false,
+  };
+
+  const TYPE_KEYS = {
+    Scene: "type.scene",
+    Video: "type.video",
+    Web: "type.web",
+    Application: "type.application",
+    Live2D: "type.live2d",
+    Image: "type.image",
+    Media: "type.media",
+  };
+  const SOURCE_KEYS = {
+    Workshop: "source.workshop",
+    "WE Preset": "source.wePreset",
+    Custom: "source.custom",
+  };
+  const RATING_KEYS = {
+    Everyone: "rating.everyone",
+    Questionable: "rating.questionable",
+    Mature: "rating.mature",
+    All: "rating.all",
+  };
+  const GENRE_KEYS = {
+    Abstract: "genre.abstract",
+    Animal: "genre.animal",
+    Anime: "genre.anime",
+    Cartoon: "genre.cartoon",
+    CGI: "genre.cgi",
+    Cyberpunk: "genre.cyberpunk",
+    Fantasy: "genre.fantasy",
+    Game: "genre.game",
+    Landscape: "genre.landscape",
+    Medieval: "genre.medieval",
+    Meme: "genre.meme",
+    Music: "genre.music",
+    Nature: "genre.nature",
+    "Pixel art": "genre.pixelArt",
+    Relaxing: "genre.relaxing",
+    Retro: "genre.retro",
+    "Sci-Fi": "genre.sciFi",
+    Space: "genre.space",
+    Technology: "genre.technology",
+    Vehicle: "genre.vehicle",
+  };
+  const RESOLUTION_KEYS = { Portrait: "resolution.portrait" };
+  const PRESET_KEYS = {
+    low: "preset.low",
+    medium: "preset.medium",
+    high: "preset.high",
+    ultra: "preset.ultra",
+    custom: "preset.custom",
+  };
+
+  function t(key, fallback, vars) {
+    const dict = i18n.translations;
+    const raw = dict && Object.prototype.hasOwnProperty.call(dict, key)
+      ? dict[key]
+      : (fallback != null ? fallback : key);
+    let out = raw != null ? String(raw) : "";
+    if (vars) {
+      out = out.replace(/\{(\w+)\}/g, (match, name) => (
+        vars[name] != null ? String(vars[name]) : match
+      ));
+    }
+    return out;
+  }
+
+  function typeLabel(value) {
+    const key = TYPE_KEYS[value];
+    return key ? t(key, value) : (value || "");
+  }
+
+  function sourceLabel(value) {
+    const key = SOURCE_KEYS[value];
+    return key ? t(key, value) : (value || "");
+  }
+
+  function ratingLabel(value) {
+    const key = RATING_KEYS[value];
+    return key ? t(key, value) : (value || "");
+  }
+
+  function genreLabel(value) {
+    const key = GENRE_KEYS[value];
+    return key ? t(key, value) : (value || "");
+  }
+
+  function resolutionLabel(value) {
+    const key = RESOLUTION_KEYS[value];
+    return key ? t(key, value) : (value || "");
+  }
+
+  function captureI18nDefaults() {
+    if (i18n.captured) return;
+    i18n.captured = true;
+    for (const el of document.querySelectorAll("[data-i18n]")) {
+      const saved = i18n.defaults.get(el) || {};
+      saved.text = el.textContent;
+      i18n.defaults.set(el, saved);
+    }
+    for (const el of document.querySelectorAll("[data-i18n-html]")) {
+      const saved = i18n.defaults.get(el) || {};
+      saved.html = el.innerHTML;
+      i18n.defaults.set(el, saved);
+    }
+    for (const el of document.querySelectorAll("[data-i18n-placeholder]")) {
+      const saved = i18n.defaults.get(el) || {};
+      saved.placeholder = el.getAttribute("placeholder") || "";
+      i18n.defaults.set(el, saved);
+    }
+    for (const el of document.querySelectorAll("[data-i18n-title]")) {
+      const saved = i18n.defaults.get(el) || {};
+      saved.title = el.getAttribute("title") || "";
+      i18n.defaults.set(el, saved);
+    }
+    for (const el of document.querySelectorAll("[data-i18n-aria-label]")) {
+      const saved = i18n.defaults.get(el) || {};
+      saved.ariaLabel = el.getAttribute("aria-label") || "";
+      i18n.defaults.set(el, saved);
+    }
+  }
+
+  function applyTranslations() {
+    for (const el of document.querySelectorAll("[data-i18n]")) {
+      const saved = i18n.defaults.get(el) || {};
+      el.textContent = t(el.dataset.i18n, saved.text != null ? saved.text : el.textContent);
+    }
+    for (const el of document.querySelectorAll("[data-i18n-html]")) {
+      const saved = i18n.defaults.get(el) || {};
+      el.innerHTML = t(el.dataset.i18nHtml, saved.html != null ? saved.html : el.innerHTML);
+    }
+    for (const el of document.querySelectorAll("[data-i18n-placeholder]")) {
+      const saved = i18n.defaults.get(el) || {};
+      el.setAttribute(
+        "placeholder",
+        t(el.dataset.i18nPlaceholder, saved.placeholder != null ? saved.placeholder : (el.getAttribute("placeholder") || ""))
+      );
+    }
+    for (const el of document.querySelectorAll("[data-i18n-title]")) {
+      const saved = i18n.defaults.get(el) || {};
+      el.setAttribute(
+        "title",
+        t(el.dataset.i18nTitle, saved.title != null ? saved.title : (el.getAttribute("title") || ""))
+      );
+    }
+    for (const el of document.querySelectorAll("[data-i18n-aria-label]")) {
+      const saved = i18n.defaults.get(el) || {};
+      el.setAttribute(
+        "aria-label",
+        t(el.dataset.i18nAriaLabel, saved.ariaLabel != null ? saved.ariaLabel : (el.getAttribute("aria-label") || ""))
+      );
+    }
+  }
+
+  function loadZhCnCatalog() {
+    if (!i18n.loading) {
+      i18n.loading = fetch("https://frameui.localhost/i18n/zh-CN.json")
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.json();
+        })
+        .then((data) => {
+          i18n.translations = data && typeof data === "object" ? data : {};
+        })
+        .catch(() => {
+          i18n.translations = {};
+        })
+        .finally(() => {
+          i18n.loading = null;
+        });
+    }
+    return i18n.loading;
+  }
+
+  async function applyLanguage(language) {
+    const target = language === "zh-CN" ? "zh-CN" : DEFAULT_LANGUAGE;
+    i18n.requested = target;
+    if (target === DEFAULT_LANGUAGE) {
+      i18n.language = DEFAULT_LANGUAGE;
+      i18n.translations = null;
+      document.documentElement.lang = "en";
+      applyTranslations();
+      if (state.settings) renderAll();
+      return;
+    }
+    document.documentElement.lang = "zh-CN";
+    await loadZhCnCatalog();
+    if (i18n.requested !== "zh-CN") return;
+    i18n.language = "zh-CN";
+    applyTranslations();
+    if (state.settings) renderAll();
+  }
+
+  function syncLanguageFromSettings() {
+    const desired = (state.settings && state.settings.language) === "zh-CN" ? "zh-CN" : DEFAULT_LANGUAGE;
+    if (desired === i18n.requested) return;
+    applyLanguage(desired);
+  }
+
   const WE_TYPES = ["Scene", "Video", "Web", "Application"];
   const LIB_TYPES = ["Scene", "Video", "Web", "Application", "Live2D"];
   const WE_RATINGS = ["Everyone", "Questionable", "Mature"];
@@ -77,23 +284,35 @@
   const EXTERNAL_SOURCE_META = {
     wallhaven: {
       label: "Wallhaven (4K)",
+      placeholderKey: "discover.wallhaven.placeholder",
       placeholder: "Search Wallhaven 4K wallpapers (e.g. cyberpunk, mountain, minimal)…",
+      loadingKey: "discover.wallhaven.loading",
       loadingText: "Loading Wallhaven 4K catalog…",
+      emptyTitleKey: "discover.wallhaven.emptyTitle",
       emptyTitle: "No Wallhaven wallpapers found",
+      emptySubKey: "discover.wallhaven.emptySub",
       emptySub: "Try another keyword or clear the resolution filter.",
     },
     nasa: {
       label: "NASA Live",
+      placeholderKey: "discover.nasa.placeholder",
       placeholder: "Search NASA HD space & Earth videos (e.g. aurora, earth, nebula)…",
+      loadingKey: "discover.nasa.loading",
       loadingText: "Loading NASA Public Domain video loops…",
+      emptyTitleKey: "discover.nasa.emptyTitle",
       emptyTitle: "No NASA videos found",
+      emptySubKey: "discover.nasa.emptySub",
       emptySub: "Try searching for earth, aurora, mars, nebula, or iss.",
     },
     wikimedia: {
       label: "Wikimedia Loops",
+      placeholderKey: "discover.wikimedia.placeholder",
       placeholder: "Search CC0 / Public Domain timelapses (e.g. clouds, ocean, forest)…",
+      loadingKey: "discover.wikimedia.loading",
       loadingText: "Loading Wikimedia Commons open-license videos…",
+      emptyTitleKey: "discover.wikimedia.emptyTitle",
       emptyTitle: "No Wikimedia open-license videos found",
+      emptySubKey: "discover.wikimedia.emptySub",
       emptySub: "Try searching for timelapse, nature, clouds, night sky, or ocean.",
     },
   };
@@ -247,7 +466,7 @@
   }
 
   function formatBytes(bytes) {
-    if (!bytes) return "Unknown size";
+    if (!bytes) return t("common.unknownSize", "Unknown size");
     if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
     if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -365,6 +584,7 @@
       showToast(snapshot.toast.kind, snapshot.toast.message);
     }
 
+    syncLanguageFromSettings();
     renderAll();
   };
 
@@ -455,9 +675,9 @@
     // 1. Installed Filter Drawer checkboxes
     const libTypesEl = document.getElementById("lib-f-types");
     libTypesEl.innerHTML = "";
-    for (const t of LIB_TYPES) {
-      libTypesEl.appendChild(makeCheckbox(t, state.libFilters.types.has(t), (checked) => {
-        if (checked) state.libFilters.types.add(t); else state.libFilters.types.delete(t);
+    for (const type of LIB_TYPES) {
+      libTypesEl.appendChild(makeCheckbox(typeLabel(type), state.libFilters.types.has(type), (checked) => {
+        if (checked) state.libFilters.types.add(type); else state.libFilters.types.delete(type);
         updateFilterBadges();
         renderGrid();
       }));
@@ -466,7 +686,7 @@
     const libRatingsEl = document.getElementById("lib-f-ratings");
     libRatingsEl.innerHTML = "";
     for (const r of WE_RATINGS) {
-      libRatingsEl.appendChild(makeCheckbox(r, state.libFilters.ratings.has(r), (checked) => {
+      libRatingsEl.appendChild(makeCheckbox(ratingLabel(r), state.libFilters.ratings.has(r), (checked) => {
         if (checked) state.libFilters.ratings.add(r); else state.libFilters.ratings.delete(r);
         updateFilterBadges();
         renderGrid();
@@ -476,7 +696,7 @@
     const libTagsEl = document.getElementById("lib-f-tags");
     libTagsEl.innerHTML = "";
     for (const g of WE_GENRES) {
-      libTagsEl.appendChild(makeCheckbox(g, state.libFilters.tags.has(g), (checked) => {
+      libTagsEl.appendChild(makeCheckbox(genreLabel(g), state.libFilters.tags.has(g), (checked) => {
         if (checked) state.libFilters.tags.add(g); else state.libFilters.tags.delete(g);
         updateFilterBadges();
         renderGrid();
@@ -486,9 +706,9 @@
     // 2. Steam Workshop Filter Drawer checkboxes
     const wsTypesEl = document.getElementById("ws-f-types");
     wsTypesEl.innerHTML = "";
-    for (const t of WE_TYPES) {
-      wsTypesEl.appendChild(makeCheckbox(t, state.workshop.filters.types.has(t), (checked) => {
-        if (checked) state.workshop.filters.types.add(t); else state.workshop.filters.types.delete(t);
+    for (const type of WE_TYPES) {
+      wsTypesEl.appendChild(makeCheckbox(typeLabel(type), state.workshop.filters.types.has(type), (checked) => {
+        if (checked) state.workshop.filters.types.add(type); else state.workshop.filters.types.delete(type);
         updateFilterBadges();
         fetchWorkshop(1);
       }));
@@ -510,7 +730,7 @@
         fetchWorkshop(1);
       });
       const sp = document.createElement("span");
-      sp.textContent = r;
+      sp.textContent = ratingLabel(r);
       lbl.appendChild(inp);
       lbl.appendChild(sp);
       wsRatingsEl.appendChild(lbl);
@@ -519,7 +739,7 @@
     const wsResEl = document.getElementById("ws-f-resolutions");
     wsResEl.innerHTML = "";
     for (const res of WE_RESOLUTIONS) {
-      wsResEl.appendChild(makeCheckbox(res, state.workshop.filters.resolution === res, (checked) => {
+      wsResEl.appendChild(makeCheckbox(resolutionLabel(res), state.workshop.filters.resolution === res, (checked) => {
         state.workshop.filters.resolution = checked ? res : "";
         // Single-select resolution for clean Steam tag query
         wsResEl.querySelectorAll("input").forEach((box) => {
@@ -527,13 +747,13 @@
         });
         updateFilterBadges();
         fetchWorkshop(1);
-      }));
+      }, res));
     }
 
     const wsGenresEl = document.getElementById("ws-f-genres");
     wsGenresEl.innerHTML = "";
     for (const g of WE_GENRES) {
-      wsGenresEl.appendChild(makeCheckbox(g, state.workshop.filters.genres.has(g), (checked) => {
+      wsGenresEl.appendChild(makeCheckbox(genreLabel(g), state.workshop.filters.genres.has(g), (checked) => {
         if (checked) state.workshop.filters.genres.add(g); else state.workshop.filters.genres.delete(g);
         updateFilterBadges();
         fetchWorkshop(1);
@@ -541,13 +761,13 @@
     }
   }
 
-  function makeCheckbox(labelText, initialChecked, onChange) {
+  function makeCheckbox(labelText, initialChecked, onChange, rawValue) {
     const lbl = document.createElement("label");
     lbl.className = "we-check";
     const inp = document.createElement("input");
     inp.type = "checkbox";
     inp.checked = initialChecked;
-    inp.dataset.val = labelText;
+    inp.dataset.val = rawValue != null ? rawValue : labelText;
     inp.addEventListener("change", () => onChange(inp.checked));
     const sp = document.createElement("span");
     sp.textContent = labelText;
@@ -588,13 +808,17 @@
     const libLbl = document.getElementById("lib-filter-label");
     const lf = isLibFiltered();
     libBtn.classList.toggle("is-filtered", lf);
-    libLbl.textContent = lf ? "Filter Results (Filtered)" : "Filter Results";
+    libLbl.textContent = lf
+      ? t("filter.resultsFiltered", "Filter Results (Filtered)")
+      : t("filter.results", "Filter Results");
 
     const wsBtn = document.getElementById("btn-ws-filters");
     const wsLbl = document.getElementById("ws-filter-label");
     const wf = isWsFiltered();
     wsBtn.classList.toggle("is-filtered", wf);
-    wsLbl.textContent = wf ? "Filter Results (Filtered)" : "Filter Results";
+    wsLbl.textContent = wf
+      ? t("filter.resultsFiltered", "Filter Results (Filtered)")
+      : t("filter.results", "Filter Results");
   }
 
   function fetchWorkshop(pageNum) {
@@ -661,7 +885,7 @@
       .map((l) => l.trim())
       .filter((l) => l.length > 0 && !l.startsWith("**Full Changelog**"));
     if (lines.length === 0) {
-      return "<ul><li>Performance improvements, compatibility fixes, and visual parity updates.</li></ul>";
+      return `<ul><li>${t("update.defaultNotes", "Performance improvements, compatibility fixes, and visual parity updates.")}</li></ul>`;
     }
     const items = [];
     for (const raw of lines) {
@@ -683,6 +907,21 @@
     return ul;
   }
 
+  function updateStageText(prog) {
+    switch (prog && prog.stage) {
+      case "connecting":
+        return t("update.stage.connecting", "Connecting to GitHub Releases…");
+      case "downloading":
+        return t("update.stage.downloading", "Downloading Windows installer…");
+      case "verifying":
+        return t("update.stage.verifying", "Verifying Windows Installer package…");
+      case "launching":
+        return t("update.stage.launching", "Closing frame-rust to install update…");
+      default:
+        return (prog && prog.message) || t("update.downloading", "Downloading…");
+    }
+  }
+
   function renderUpdateBanner() {
     const headerBtn = document.getElementById("btn-header-update");
     const headerLabel = document.getElementById("header-update-label");
@@ -697,7 +936,7 @@
       return;
     }
 
-    const latestVer = upd.latestVersion || "New Version";
+    const latestVer = upd.latestVersion || t("update.newVersion", "New Version");
     const isBusy = Boolean(
       prog && (prog.stage === "connecting" || prog.stage === "downloading" || prog.stage === "verifying")
     );
@@ -706,11 +945,13 @@
 
     headerBtn.hidden = false;
     if (isBusy) {
-      headerLabel.textContent = prog.percent > 0 ? `Downloading ${prog.percent}%` : "Updating…";
+      headerLabel.textContent = prog.percent > 0
+        ? t("update.downloadingPct", "Downloading {pct}%", { pct: prog.percent })
+        : t("update.updating", "Updating…");
     } else if (isDone) {
-      headerLabel.textContent = "Installer Ready";
+      headerLabel.textContent = t("update.installerReady", "Installer Ready");
     } else {
-      headerLabel.textContent = `Update ${latestVer}`;
+      headerLabel.textContent = t("update.updateVersion", "Update {version}", { version: latestVer });
     }
 
     modal.hidden = !state.updateModalOpen;
@@ -743,10 +984,10 @@
     if (isErr) {
       progCard.hidden = true;
       errBox.hidden = false;
-      errBox.textContent = prog.message || "Failed to download the update installer.";
+      errBox.textContent = prog.message || t("update.downloadFailed", "Failed to download the update installer.");
       installBtn.disabled = false;
-      installBtn.textContent = "Retry Download";
-      dismissBtn.textContent = "Later";
+      installBtn.textContent = t("update.retryDownload", "Retry Download");
+      dismissBtn.textContent = t("update.later", "Later");
     } else if (isBusy || isDone) {
       errBox.hidden = true;
       progCard.hidden = false;
@@ -756,25 +997,32 @@
       fill.classList.toggle("is-indeterminate", isIndet);
       fill.style.width = `${pct}%`;
 
-      document.getElementById("upd-progress-stage").textContent = prog.message || "Downloading…";
+      document.getElementById("upd-progress-stage").textContent = updateStageText(prog);
       document.getElementById("upd-progress-pct").textContent = isIndet ? "…" : `${pct}%`;
+      const downloadedSize = formatBytes(prog.downloadedBytes);
       const bytesText = prog.totalBytes > 0
-        ? `${formatBytes(prog.downloadedBytes)} / ${formatBytes(prog.totalBytes)}`
-        : (prog.downloadedBytes > 0 ? `${formatBytes(prog.downloadedBytes)} downloaded` : "Connecting…");
+        ? `${downloadedSize} / ${formatBytes(prog.totalBytes)}`
+        : (prog.downloadedBytes > 0
+          ? t("update.downloaded", "{size} downloaded", { size: downloadedSize })
+          : t("update.connecting", "Connecting…"));
       document.getElementById("upd-progress-bytes").textContent = bytesText;
       document.getElementById("upd-progress-hint").textContent = isDone
-        ? "Setup Wizard launched"
-        : (upd.msiName || "Verified MSI installer");
+        ? t("update.setupLaunched", "Setup Wizard launched")
+        : (upd.msiName || t("update.verifiedMsi", "Verified MSI installer"));
 
       installBtn.disabled = true;
-      installBtn.textContent = isDone ? "Installer Launched" : `Downloading ${pct}%…`;
-      dismissBtn.textContent = isDone ? "Close" : "Hide";
+      installBtn.textContent = isDone
+        ? t("update.installerLaunched", "Installer Launched")
+        : t("update.downloadingPctEllipsis", "Downloading {pct}%…", { pct });
+      dismissBtn.textContent = isDone ? t("update.close", "Close") : t("update.hide", "Hide");
     } else {
       errBox.hidden = true;
       progCard.hidden = true;
       installBtn.disabled = false;
-      installBtn.textContent = upd.msiUrl ? "Download & Install" : "Open Download Page";
-      dismissBtn.textContent = "Later";
+      installBtn.textContent = upd.msiUrl
+        ? t("update.downloadInstall", "Download & Install")
+        : t("update.openDownloadPage", "Open Download Page");
+      dismissBtn.textContent = t("update.later", "Later");
     }
   }
 
@@ -810,11 +1058,15 @@
     if (!shouldShow) return;
 
     if (state.weInstalled) {
-      text.innerHTML =
-        "<strong>Wallpaper Engine detected on Steam.</strong> Click <strong>Subscribe in Steam</strong> on any item below and Steam will download it — frame-rust watches your Workshop folder and adds it to <strong>Installed</strong> automatically. You can also browse our 100% free built-in sources without Steam:";
+      text.innerHTML = t(
+        "discover.guide.weDetected",
+        "<strong>Wallpaper Engine detected on Steam.</strong> Click <strong>Subscribe in Steam</strong> on any item below and Steam will download it — frame-rust watches your Workshop folder and adds it to <strong>Installed</strong> automatically. You can also browse our 100% free built-in sources without Steam:"
+      );
     } else {
-      text.innerHTML =
-        "<strong>Steam Workshop downloads require Wallpaper Engine on Steam</strong> (not detected on this PC). You can still browse here, or use the free sources below:";
+      text.innerHTML = t(
+        "discover.guide.weMissing",
+        "<strong>Steam Workshop downloads require Wallpaper Engine on Steam</strong> (not detected on this PC). You can still browse here, or use the free sources below:"
+      );
     }
   }
 
@@ -851,13 +1103,13 @@
     document.getElementById("discover-free-note").hidden = !isFree;
 
     if (isExt) {
-      searchInp.placeholder = EXTERNAL_SOURCE_META[next].placeholder;
+      searchInp.placeholder = t(EXTERNAL_SOURCE_META[next].placeholderKey, EXTERNAL_SOURCE_META[next].placeholder);
       if (prev !== next) {
         searchInp.value = state.external[next].search || "";
         searchClear.hidden = searchInp.value.length === 0;
       }
     } else if (isWs) {
-      searchInp.placeholder = "Search Steam Workshop…";
+      searchInp.placeholder = t("discover.searchWorkshopPlaceholder", "Search Steam Workshop…");
       if (prev !== next && isExternalDiscoverSource(prev)) {
         searchInp.value = "";
         searchClear.hidden = true;
@@ -886,6 +1138,15 @@
 
   function renderDiscover() {
     renderWorkshopGuideBanner();
+    const searchInp = document.getElementById("ws-search-input");
+    if (searchInp) {
+      if (isExternalDiscoverSource(state.discoverSource)) {
+        const meta = EXTERNAL_SOURCE_META[state.discoverSource];
+        searchInp.placeholder = t(meta.placeholderKey, meta.placeholder);
+      } else if (state.discoverSource === "workshop") {
+        searchInp.placeholder = t("discover.searchWorkshopPlaceholder", "Search Steam Workshop…");
+      }
+    }
     if (state.discoverSource === "free") {
       renderFreeCatalog();
     } else if (isExternalDiscoverSource(state.discoverSource)) {
@@ -907,14 +1168,18 @@
     const emptySub = document.getElementById("ws-empty-sub");
     const retryBtn = document.getElementById("ws-btn-retry");
 
-    loading.textContent = meta.loadingText;
+    loading.textContent = t(meta.loadingKey, meta.loadingText);
     loading.hidden = !ext.loading;
     document.getElementById("ws-prev").disabled = ext.loading || ext.page <= 1;
     document.getElementById("ws-next").disabled = ext.loading || ext.page >= ext.totalPages;
     document.getElementById("ws-page-label").textContent =
       ext.totalCount > 0
-        ? `Page ${ext.page} / ${Math.min(ext.totalPages, 999)} (${formatCount(ext.totalCount)})`
-        : `Page ${ext.page}`;
+        ? t("common.pageWithTotal", "Page {page} / {totalPages} ({total})", {
+          page: ext.page,
+          totalPages: Math.min(ext.totalPages, 999),
+          total: formatCount(ext.totalCount),
+        })
+        : t("common.page", "Page {page}", { page: ext.page });
 
     grid.innerHTML = "";
     if (ext.loading) {
@@ -926,7 +1191,7 @@
 
     if (ext.error) {
       empty.hidden = false;
-      emptyTitle.textContent = `Could not load ${meta.label}`;
+      emptyTitle.textContent = t("discover.errorLoad", "Could not load {source}", { source: meta.label });
       emptySub.textContent = ext.error;
       if (retryBtn) retryBtn.hidden = false;
       renderExternalInspector(src);
@@ -936,8 +1201,8 @@
     if (retryBtn) retryBtn.hidden = true;
     empty.hidden = ext.items.length > 0;
     if (ext.items.length === 0) {
-      emptyTitle.textContent = meta.emptyTitle;
-      emptySub.textContent = meta.emptySub;
+      emptyTitle.textContent = t(meta.emptyTitleKey, meta.emptyTitle);
+      emptySub.textContent = t(meta.emptySubKey, meta.emptySub);
     }
 
     const frag = document.createDocumentFragment();
@@ -959,7 +1224,7 @@
       } else {
         const ph = document.createElement("div");
         ph.className = "wp-card-placeholder";
-        ph.textContent = item.wallpaperType || "Media";
+        ph.textContent = item.wallpaperType ? typeLabel(item.wallpaperType) : t("type.media", "Media");
         card.appendChild(ph);
       }
 
@@ -968,7 +1233,7 @@
       if (item.installed) {
         const dot = document.createElement("span");
         dot.className = "card-live-dot";
-        dot.title = "Downloaded in Installed";
+        dot.title = t("discover.downloadedInInstalled", "Downloaded in Installed");
         footer.appendChild(dot);
       }
       const t = document.createElement("div");
@@ -1008,8 +1273,8 @@
     if (!item) {
       empty.hidden = false;
       body.hidden = true;
-      empty.querySelector(".inspector-empty-title").textContent = meta ? meta.label : "Discover";
-      empty.querySelector("p").textContent = "Select any wallpaper to inspect details and download with 1 click.";
+      empty.querySelector(".inspector-empty-title").textContent = meta ? meta.label : t("discover.discover", "Discover");
+      empty.querySelector("p").textContent = t("discover.selectToDownload", "Select any wallpaper to inspect details and download with 1 click.");
       return;
     }
 
@@ -1021,7 +1286,7 @@
     if (img.src !== item.previewUrl) img.src = item.previewUrl;
     img.alt = item.title;
     document.getElementById("ws-insp-title").textContent = item.title;
-    document.getElementById("ws-insp-type").textContent = item.wallpaperType || "Video";
+    document.getElementById("ws-insp-type").textContent = item.wallpaperType ? typeLabel(item.wallpaperType) : typeLabel("Video");
 
     const resEl = document.getElementById("ws-insp-res");
     if (item.resolution) {
@@ -1032,12 +1297,12 @@
     }
 
     document.getElementById("ws-insp-size").textContent =
-      item.fileSizeBytes > 0 ? formatBytes(item.fileSizeBytes) : (item.license || "Free");
+      item.fileSizeBytes > 0 ? formatBytes(item.fileSizeBytes) : (item.license || t("common.free", "Free"));
     document.getElementById("ws-insp-subs").textContent =
-      item.installed ? "Downloaded" : (item.license || "Free");
+      item.installed ? t("common.downloaded", "Downloaded") : (item.license || t("common.free", "Free"));
     document.getElementById("ws-insp-desc").textContent = item.description || "";
     document.getElementById("ws-insp-id").textContent =
-      `${item.author || meta.label} · ${item.license || "Open"} · ID: ${item.id}`;
+      `${item.author || meta.label} · ${item.license || t("common.open", "Open")} · ${t("common.idValue", "ID: {id}", { id: item.id })}`;
 
     const tagsEl = document.getElementById("ws-insp-tags");
     tagsEl.innerHTML = "";
@@ -1055,24 +1320,42 @@
     const isDownloading = state.downloadingExternalIds.has(item.id);
 
     browserBtn.hidden = !item.sourceUrl;
-    browserBtn.textContent = "Source";
+    browserBtn.textContent = t("discover.source", "Source");
     if (dlBtn) dlBtn.hidden = true;
 
     subBtn.disabled = isDownloading;
     if (isDownloading) {
       const prog = state.externalDownloadProgress.get(item.id);
       subBtn.textContent = prog && prog.percent > 0 && prog.stage === "downloading"
-        ? `Downloading ${prog.percent}%…`
-        : "Downloading…";
-      hint.textContent = "Saving to your local library — it will apply on your desktop automatically once ready.";
+        ? t("common.downloadingPctEllipsis", "Downloading {pct}%…", { pct: prog.percent })
+        : t("common.downloading", "Downloading…");
+      hint.textContent = t("discover.hintSaving", "Saving to your local library — it will apply on your desktop automatically once ready.");
     } else if (item.installed) {
-      subBtn.textContent = "Apply Installed Wallpaper";
-      hint.textContent = "Saved locally in your Installed library — works offline with zero re-downloading.";
+      subBtn.textContent = t("discover.applyInstalled", "Apply Installed Wallpaper");
+      hint.textContent = t("discover.hintSavedLocally", "Saved locally in your Installed library — works offline with zero re-downloading.");
     } else {
-      subBtn.textContent = "Download & Apply";
-      hint.textContent = `Downloads from ${meta.label} (${item.license || "Open License"}).`;
+      subBtn.textContent = t("discover.downloadApply", "Download & Apply");
+      hint.textContent = t("discover.hintDownloadsFrom", "Downloads from {source} ({license}).", {
+        source: meta.label,
+        license: item.license || t("common.openLicense", "Open License"),
+      });
     }
     renderExternalDownloadProgress(src);
+  }
+
+  function externalStageText(prog, item) {
+    switch (prog && prog.stage) {
+      case "connecting":
+        return item && item.source === "nasa"
+          ? t("download.stage.resolvingNasa", "Resolving NASA HD video stream…")
+          : t("download.stage.connecting", "Connecting to media server…");
+      case "downloading":
+        return t("download.stage.downloading", "Downloading wallpaper…");
+      case "saving":
+        return t("download.stage.saving", "Finalizing & launching wallpaper…");
+      default:
+        return (prog && prog.message) || t("common.downloading", "Downloading…");
+    }
   }
 
   function renderExternalDownloadProgress(src) {
@@ -1089,29 +1372,34 @@
       percent: 0,
       downloadedBytes: 0,
       totalBytes: item.fileSizeBytes || 0,
-      message: "Connecting…",
+      message: t("common.connecting", "Connecting…"),
     };
     const isIndet = prog.stage === "connecting" || (prog.stage === "downloading" && !prog.totalBytes);
     const pct = Math.max(0, Math.min(100, Number(prog.percent || 0)));
 
-    document.getElementById("ws-dl-stage").textContent = prog.message || "Downloading…";
+    document.getElementById("ws-dl-stage").textContent = externalStageText(prog, item);
     document.getElementById("ws-dl-pct").textContent = isIndet ? "…" : `${pct}%`;
     const fill = document.getElementById("ws-dl-fill");
     fill.classList.toggle("is-indeterminate", isIndet);
     fill.style.width = `${pct}%`;
 
+    const downloadedSize = formatBytes(prog.downloadedBytes);
     const bytesText = prog.stage === "saving"
-      ? "Writing project metadata & launching…"
+      ? t("download.writing", "Writing project metadata & launching…")
       : prog.totalBytes > 0
-        ? `${formatBytes(prog.downloadedBytes)} / ${formatBytes(prog.totalBytes)}`
-        : (prog.downloadedBytes > 0 ? `${formatBytes(prog.downloadedBytes)} downloaded` : "Establishing secure connection…");
+        ? `${downloadedSize} / ${formatBytes(prog.totalBytes)}`
+        : (prog.downloadedBytes > 0
+          ? t("update.downloaded", "{size} downloaded", { size: downloadedSize })
+          : t("download.establishing", "Establishing secure connection…"));
     document.getElementById("ws-dl-bytes").textContent = bytesText;
 
     const subBtn = document.getElementById("ws-btn-subscribe");
     if (subBtn && subBtn.disabled) {
       subBtn.textContent = prog.stage === "saving"
-        ? "Applying…"
-        : (!isIndet && pct > 0 ? `Downloading ${pct}%…` : "Downloading…");
+        ? t("common.applying", "Applying…")
+        : (!isIndet && pct > 0
+          ? t("common.downloadingPctEllipsis", "Downloading {pct}%…", { pct })
+          : t("common.downloading", "Downloading…"));
     }
   }
 
@@ -1137,7 +1425,9 @@
       percent: 0,
       downloadedBytes: 0,
       totalBytes: item.fileSizeBytes || 0,
-      message: item.source === "nasa" ? "Resolving NASA HD video stream…" : "Connecting to media server…",
+      message: item.source === "nasa"
+        ? t("download.stage.resolvingNasa", "Resolving NASA HD video stream…")
+        : t("download.stage.connecting", "Connecting to media server…"),
     });
     if (isExternalDiscoverSource(state.discoverSource)) {
       renderExternalInspector(state.discoverSource);
@@ -1173,7 +1463,7 @@
       if (item.installed) {
         const dot = document.createElement("span");
         dot.className = "card-live-dot";
-        dot.title = "Installed in library";
+        dot.title = t("common.installedInLibrary", "Installed in library");
         footer.appendChild(dot);
       }
       const t = document.createElement("div");
@@ -1204,8 +1494,8 @@
     if (!item) {
       empty.hidden = false;
       body.hidden = true;
-      empty.querySelector(".inspector-empty-title").textContent = "Steam Workshop";
-      empty.querySelector("p").textContent = "Select any wallpaper to inspect details and subscribe via your Steam client.";
+      empty.querySelector(".inspector-empty-title").textContent = t("workshop.title", "Steam Workshop");
+      empty.querySelector("p").textContent = t("workshop.emptyHint", "Select any wallpaper to inspect details and subscribe via your Steam client.");
       return;
     }
     empty.hidden = true;
@@ -1215,14 +1505,18 @@
     if (img.src !== item.previewDataUri) img.src = item.previewDataUri;
     img.alt = item.title;
     document.getElementById("ws-insp-title").textContent = item.title;
-    document.getElementById("ws-insp-type").textContent = item.wallpaperType;
+    document.getElementById("ws-insp-type").textContent = typeLabel(item.wallpaperType);
     const resEl = document.getElementById("ws-insp-res");
     resEl.hidden = false;
-    resEl.textContent = "Free · MIT";
-    document.getElementById("ws-insp-size").textContent = item.audioReactive ? "Audio Reactive" : "Interactive";
-    document.getElementById("ws-insp-subs").textContent = item.installed ? "Installed" : "Ready";
+    resEl.textContent = t("discover.freeMit", "Free · MIT");
+    document.getElementById("ws-insp-size").textContent = item.audioReactive
+      ? t("filter.audioResponsive", "Audio Reactive")
+      : t("discover.interactive", "Interactive");
+    document.getElementById("ws-insp-subs").textContent = item.installed
+      ? t("common.installed", "Installed")
+      : t("common.ready", "Ready");
     document.getElementById("ws-insp-desc").textContent = item.description || "";
-    document.getElementById("ws-insp-id").textContent = `Catalog ID: ${item.id}`;
+    document.getElementById("ws-insp-id").textContent = t("discover.catalogId", "Catalog ID: {id}", { id: item.id });
 
     const tagsEl = document.getElementById("ws-insp-tags");
     tagsEl.innerHTML = "";
@@ -1243,11 +1537,11 @@
     browserBtn.hidden = true;
     if (dlBtn) dlBtn.hidden = true;
     if (item.installed) {
-      subBtn.textContent = "Apply Wallpaper";
-      hint.textContent = "Installed locally — customizable colors & controls are available in Installed.";
+      subBtn.textContent = t("inspector.applyWallpaper", "Apply Wallpaper");
+      hint.textContent = t("discover.hintCatalogInstalled", "Installed locally — customizable colors & controls are available in Installed.");
     } else {
-      subBtn.textContent = "Install & Apply";
-      hint.textContent = "Installs instantly into your library with 1 click — no Steam or Wallpaper Engine required.";
+      subBtn.textContent = t("discover.installApply", "Install & Apply");
+      hint.textContent = t("discover.hintCatalogInstall", "Installs instantly into your library with 1 click — no Steam or Wallpaper Engine required.");
     }
   }
 
@@ -1271,17 +1565,17 @@
     const ramText = state.status.memoryMb != null ? `${state.status.memoryMb.toFixed(1)} MB` : "0 MB";
 
     if (state.status.state === "running") {
-      title.textContent = state.status.activeTitle || "Active Wallpaper";
+      title.textContent = state.status.activeTitle || t("status.activeWallpaper", "Active Wallpaper");
       meta.textContent = ramText;
     } else if (state.status.state === "paused") {
-      title.textContent = state.status.activeTitle || "Wallpaper";
-      meta.textContent = "Paused";
+      title.textContent = state.status.activeTitle || t("status.wallpaper", "Wallpaper");
+      meta.textContent = t("status.paused", "Paused");
     } else if (state.status.state === "error") {
-      title.textContent = "Worker error";
-      meta.textContent = "ERR";
+      title.textContent = t("status.workerError", "Worker error");
+      meta.textContent = t("status.err", "ERR");
     } else {
-      title.textContent = "No wallpaper";
-      meta.textContent = "Idle";
+      title.textContent = t("status.noWallpaper", "No wallpaper");
+      meta.textContent = t("status.idle", "Idle");
     }
 
     btnPause.disabled = !hasActive;
@@ -1506,7 +1800,7 @@
       mediaSlot.innerHTML = "";
       const ph = document.createElement("div");
       ph.className = "wp-card-placeholder";
-      ph.textContent = wp.wallpaperType;
+      ph.textContent = typeLabel(wp.wallpaperType);
       mediaSlot.appendChild(ph);
       card._refs.img = null;
       card._refs.thumbUrl = null;
@@ -1515,7 +1809,9 @@
     }
 
     favBtn.classList.toggle("is-fav", Boolean(wp.isFavorite));
-    favBtn.title = wp.isFavorite ? "Remove from Favorites" : "Add to Favorites";
+    favBtn.title = wp.isFavorite
+      ? t("inspector.removeFavorite", "Remove from Favorites")
+      : t("inspector.addFavorite", "Add to Favorites");
 
     const isLive = Boolean(activeNorm && wp.normKey === activeNorm && state.status.state !== "stopped");
     liveDot.hidden = !isLive;
@@ -1537,11 +1833,11 @@
     empty.hidden = items.length > 0;
     if (items.length === 0) {
       if (state.view === "favorites") {
-        emptyTitle.textContent = "No favorite wallpapers yet";
-        emptySub.textContent = "Hover any wallpaper tile and click the star icon to pin favorites.";
+        emptyTitle.textContent = t("library.noFavoritesTitle", "No favorite wallpapers yet");
+        emptySub.textContent = t("library.noFavoritesSub", "Hover any wallpaper tile and click the star icon to pin favorites.");
       } else {
-        emptyTitle.textContent = "No wallpapers match this filter";
-        emptySub.textContent = "Adjust your search or Filter Results settings.";
+        emptyTitle.textContent = t("library.noMatchTitle", "No wallpapers match this filter");
+        emptySub.textContent = t("library.noMatchSub", "Adjust your search or Filter Results settings.");
       }
     }
 
@@ -1590,14 +1886,18 @@
     const retryBtn = document.getElementById("ws-btn-retry");
     const ws = state.workshop;
 
-    loading.textContent = "Loading Steam Workshop catalog…";
+    loading.textContent = t("workshop.loading", "Loading Steam Workshop catalog…");
     loading.hidden = !ws.loading;
     document.getElementById("ws-prev").disabled = ws.loading || ws.page <= 1;
     document.getElementById("ws-next").disabled = ws.loading || ws.page >= ws.totalPages;
     document.getElementById("ws-page-label").textContent =
       ws.totalCount > 0
-        ? `Page ${ws.page} / ${Math.min(ws.totalPages, 999)} (${formatCount(ws.totalCount)})`
-        : `Page ${ws.page}`;
+        ? t("common.pageWithTotal", "Page {page} / {totalPages} ({total})", {
+          page: ws.page,
+          totalPages: Math.min(ws.totalPages, 999),
+          total: formatCount(ws.totalCount),
+        })
+        : t("common.page", "Page {page}", { page: ws.page });
 
     grid.innerHTML = "";
     if (ws.loading) {
@@ -1609,7 +1909,7 @@
 
     if (ws.error) {
       empty.hidden = false;
-      emptyTitle.textContent = "Could not load Steam Workshop";
+      emptyTitle.textContent = t("workshop.errorLoad", "Could not load Steam Workshop");
       emptySub.textContent = ws.error;
       if (retryBtn) retryBtn.hidden = false;
       renderWorkshopInspector();
@@ -1619,8 +1919,8 @@
     if (retryBtn) retryBtn.hidden = true;
     empty.hidden = ws.items.length > 0;
     if (ws.items.length === 0) {
-      emptyTitle.textContent = "No matching Workshop wallpapers";
-      emptySub.textContent = "Try broadening your search keyword or resetting filters.";
+      emptyTitle.textContent = t("workshop.emptyTitle", "No matching Workshop wallpapers");
+      emptySub.textContent = t("workshop.emptySub", "Try broadening your search keyword or resetting filters.");
     }
 
     const frag = document.createDocumentFragment();
@@ -1642,7 +1942,7 @@
       } else {
         const ph = document.createElement("div");
         ph.className = "wp-card-placeholder";
-        ph.textContent = item.wallpaperType;
+        ph.textContent = typeLabel(item.wallpaperType);
         card.appendChild(ph);
       }
 
@@ -1651,7 +1951,7 @@
       if (item.installed) {
         const dot = document.createElement("span");
         dot.className = "card-live-dot";
-        dot.title = "Installed in library";
+        dot.title = t("common.installedInLibrary", "Installed in library");
         footer.appendChild(dot);
       }
       const t = document.createElement("div");
@@ -1689,8 +1989,8 @@
     if (!item) {
       empty.hidden = false;
       body.hidden = true;
-      empty.querySelector(".inspector-empty-title").textContent = "Steam Workshop";
-      empty.querySelector("p").textContent = "Select any wallpaper to inspect details and subscribe via your Steam client.";
+      empty.querySelector(".inspector-empty-title").textContent = t("workshop.title", "Steam Workshop");
+      empty.querySelector("p").textContent = t("workshop.emptyHint", "Select any wallpaper to inspect details and subscribe via your Steam client.");
       return;
     }
 
@@ -1711,9 +2011,11 @@
       resEl.hidden = true;
     }
     document.getElementById("ws-insp-size").textContent = formatBytes(item.fileSizeBytes);
-    document.getElementById("ws-insp-subs").textContent = `${formatCount(item.subscriptions)} subs`;
+    document.getElementById("ws-insp-subs").textContent = t("workshop.subscribers", "{count} subs", {
+      count: formatCount(item.subscriptions),
+    });
     document.getElementById("ws-insp-desc").textContent = item.description || "";
-    document.getElementById("ws-insp-id").textContent = `Workshop ID: ${item.id}`;
+    document.getElementById("ws-insp-id").textContent = t("workshop.id", "Workshop ID: {id}", { id: item.id });
 
     const tagsEl = document.getElementById("ws-insp-tags");
     tagsEl.innerHTML = "";
@@ -1732,17 +2034,17 @@
     if (dlProg) dlProg.hidden = true;
     subBtn.disabled = false;
     browserBtn.hidden = false;
-    browserBtn.textContent = "Browser";
+    browserBtn.textContent = t("workshop.browser", "Browser");
     if (dlBtn) dlBtn.hidden = !state.weInstalled;
     if (item.installed) {
-      subBtn.textContent = "Apply Installed Wallpaper";
-      hint.textContent = "Already downloaded in your local Steam Workshop library.";
+      subBtn.textContent = t("workshop.applyInstalled", "Apply Installed Wallpaper");
+      hint.textContent = t("workshop.hintInstalled", "Already downloaded in your local Steam Workshop library.");
     } else if (!state.weInstalled) {
-      subBtn.textContent = "Open in Steam";
-      hint.textContent = "Requires Wallpaper Engine on Steam to subscribe. Use the other tabs for free downloads.";
+      subBtn.textContent = t("workshop.openInSteam", "Open in Steam");
+      hint.textContent = t("workshop.hintNeedWe", "Requires Wallpaper Engine on Steam to subscribe. Use the other tabs for free downloads.");
     } else {
-      subBtn.textContent = "Subscribe in Steam";
-      hint.textContent = "Opens in your Steam client (or use Browser). Once subscribed, frame-rust detects the Steam download and adds it to Installed automatically.";
+      subBtn.textContent = t("workshop.subscribe", "Subscribe in Steam");
+      hint.textContent = t("workshop.hintSubscribe", "Opens in your Steam client (or use Browser). Once subscribed, frame-rust detects the Steam download and adds it to Installed automatically.");
     }
   }
 
@@ -1768,8 +2070,8 @@
     closeImportMenu();
     const menu = document.getElementById("ctx-menu");
     document.getElementById("ctx-fav-label").textContent = wp.isFavorite
-      ? "Remove from Favorites"
-      : "Add to Favorites";
+      ? t("inspector.removeFavorite", "Remove from Favorites")
+      : t("inspector.addFavorite", "Add to Favorites");
     document.getElementById("ctx-remove-btn").hidden = !wp.isImported;
     const delBtn = document.getElementById("ctx-delete-btn");
     if (delBtn) delBtn.hidden = !wp.isDeletable;
@@ -1781,7 +2083,7 @@
         plWrap.hidden = false;
         const hdr = document.createElement("div");
         hdr.className = "ctx-playlists-label";
-        hdr.textContent = "Playlists";
+        hdr.textContent = t("ctx.playlists", "Playlists");
         plWrap.appendChild(hdr);
         for (const pl of state.playlistsDraft) {
           const inPl = (pl.items || []).includes(wp.normKey);
@@ -1824,13 +2126,15 @@
     const defKey = globalDefault || "default";
     const allOpt = document.createElement("option");
     allOpt.value = "default";
-    allOpt.textContent = markDefault && defKey === "default" ? "All Displays (Default)" : "All Displays";
+    allOpt.textContent = markDefault && defKey === "default"
+      ? t("displays.allDisplaysDefault", "All Displays (Default)")
+      : t("displays.allDisplays", "All Displays");
     sel.appendChild(allOpt);
     for (const m of state.monitors) {
       const opt = document.createElement("option");
       opt.value = m.deviceName;
       const isDef = markDefault && defKey === m.deviceName;
-      opt.textContent = `${m.label}${m.isPrimary ? " (Primary)" : ""}${isDef ? " (Default)" : ""} · ${m.width}×${m.height}`;
+      opt.textContent = `${m.label}${m.isPrimary ? ` (${t("displays.primary", "Primary")})` : ""}${isDef ? ` (${t("displays.default", "Default")})` : ""} · ${m.width}×${m.height}`;
       sel.appendChild(opt);
     }
     const hasDesired = [...sel.options].some((o) => o.value === desiredValue);
@@ -1879,8 +2183,8 @@
 
     document.getElementById("btn-insp-fav").classList.toggle("is-fav", Boolean(wp.isFavorite));
     document.getElementById("insp-title").textContent = wp.title;
-    document.getElementById("insp-type").textContent = wp.wallpaperType;
-    document.getElementById("insp-source").textContent = wp.source;
+    document.getElementById("insp-type").textContent = typeLabel(wp.wallpaperType);
+    document.getElementById("insp-source").textContent = sourceLabel(wp.source);
     document.getElementById("insp-id").textContent = wp.id;
     const weWarn = document.getElementById("wp-we-assets-warn");
     if (weWarn) {
@@ -1896,7 +2200,9 @@
 
     const activeNorm = normPath(state.status.activePath);
     const isRunningThis = activeNorm && activeNorm === wp.normKey && state.status.state !== "stopped";
-    document.getElementById("btn-apply").textContent = isRunningThis ? "Re-apply Wallpaper" : "Apply Wallpaper";
+    document.getElementById("btn-apply").textContent = isRunningThis
+      ? t("inspector.reapplyWallpaper", "Re-apply Wallpaper")
+      : t("inspector.applyWallpaper", "Apply Wallpaper");
     document.getElementById("btn-stop").disabled = state.status.state === "stopped";
 
     renderWallpaperAudioControl(wp);
@@ -1959,7 +2265,7 @@
     if (!sel || !btn || !wp) return;
     const pl = state.playlistsDraft.find((p) => p.id === sel.value);
     const inPl = pl ? (pl.items || []).includes(wp.normKey) : false;
-    btn.textContent = inPl ? "Remove" : "Add";
+    btn.textContent = inPl ? t("common.remove", "Remove") : t("common.add", "Add");
   }
 
   function toggleWallpaperInPlaylist(playlistId, wp) {
@@ -2003,13 +2309,15 @@
     volRow.classList.toggle("is-muted-row", !isEnabled);
 
     if (wp.audioMuted) {
-      subEl.textContent = "Muted for this wallpaper";
+      subEl.textContent = t("inspector.audioMuted", "Muted for this wallpaper");
     } else if (globalMuted) {
-      subEl.textContent = "Global audio is muted in toolbar";
+      subEl.textContent = t("inspector.audioGlobalMuted", "Global audio is muted in toolbar");
     } else if (wp.audioVolume != null) {
-      subEl.textContent = `Custom wallpaper volume (${effectiveVol}%)`;
+      subEl.textContent = t("inspector.audioCustomVolume", "Custom wallpaper volume ({volume}%)", {
+        volume: effectiveVol,
+      });
     } else {
-      subEl.textContent = "Enable music & sound effects";
+      subEl.textContent = t("inspector.audioSub", "Enable music & sound effects");
     }
   }
 
@@ -2020,12 +2328,14 @@
     list.innerHTML = "";
 
     const editableProps = wp.properties.filter((p) => p.propType !== "text");
-    countEl.textContent = editableProps.length > 0 ? `${editableProps.length} items` : "";
+    countEl.textContent = editableProps.length > 0
+      ? t("inspector.itemsCount", "{count} items", { count: editableProps.length })
+      : "";
 
     if (wp.properties.length === 0) {
       const msg = document.createElement("div");
       msg.className = "prop-empty";
-      msg.textContent = "No user-configurable properties for this wallpaper.";
+      msg.textContent = t("inspector.noProperties", "No user-configurable properties for this wallpaper.");
       list.appendChild(msg);
       footer.hidden = true;
       return;
@@ -2197,7 +2507,7 @@
 
       const info = document.createElement("div");
       info.className = "monitor-rect-info";
-      info.innerHTML = `<div class="monitor-rect-label">${m.label}${m.isPrimary ? " · Primary" : ""}</div>
+      info.innerHTML = `<div class="monitor-rect-label">${m.label}${m.isPrimary ? ` · ${t("displays.primary", "Primary")}` : ""}</div>
         <div class="monitor-rect-res">${m.width}×${m.height} · ${m.dpiPercent}%</div>`;
       rect.appendChild(info);
 
@@ -2213,13 +2523,13 @@
       card.className = "display-info-card";
       card.innerHTML = `
         <div class="display-info-head">
-          <strong>${m.label}${m.isPrimary ? " · Primary" : ""}</strong>
+          <strong>${m.label}${m.isPrimary ? ` · ${t("displays.primary", "Primary")}` : ""}</strong>
           <span class="meta-mono">${m.deviceName}</span>
         </div>
-        <div class="display-kv"><span>Resolution</span><code>${m.width} × ${m.height}</code></div>
-        <div class="display-kv"><span>Origin</span><code>(${m.x}, ${m.y})</code></div>
-        <div class="display-kv"><span>DPI Scale</span><code>${m.dpiPercent}%</code></div>
-        <div class="display-kv"><span>Wallpaper</span><code>${wp ? wp.title : (m.assignedPath || "None")}</code></div>
+        <div class="display-kv"><span>${t("displays.resolution", "Resolution")}</span><code>${m.width} × ${m.height}</code></div>
+        <div class="display-kv"><span>${t("displays.origin", "Origin")}</span><code>(${m.x}, ${m.y})</code></div>
+        <div class="display-kv"><span>${t("displays.dpiScale", "DPI Scale")}</span><code>${m.dpiPercent}%</code></div>
+        <div class="display-kv"><span>${t("displays.wallpaper", "Wallpaper")}</span><code>${wp ? wp.title : (m.assignedPath || t("common.none", "None"))}</code></div>
       `;
       list.appendChild(card);
     }
@@ -2267,16 +2577,27 @@
     document.getElementById("set-close-tray").checked = Boolean(state.settings.closeToTray);
     document.getElementById("set-start-windows").checked = Boolean(state.settings.startWithWindows);
     document.getElementById("set-check-updates").checked = state.settings.checkForUpdates !== false;
+    const langSel = document.getElementById("set-language");
+    if (langSel) {
+      langSel.value = state.settings.language === "zh-CN" ? "zh-CN" : "en";
+    }
     document.getElementById("set-we-assets").value = state.settings.weAssetsOverride || "";
     const updDesc = document.getElementById("update-status-desc");
     if (state.updateInfo && !state.updateInfo.error) {
       if (state.updateInfo.updateAvailable) {
-        updDesc.textContent = `Current v${state.appVersion} · Update ${state.updateInfo.latestVersion} available`;
+        updDesc.textContent = t("settings.update.currentAvailable", "Current v{current} · Update {latest} available", {
+          current: state.appVersion,
+          latest: state.updateInfo.latestVersion,
+        });
       } else {
-        updDesc.textContent = `frame-rust v${state.appVersion} · Up to date`;
+        updDesc.textContent = t("settings.update.upToDate", "frame-rust v{version} · Up to date", {
+          version: state.appVersion,
+        });
       }
     } else if (state.updateInfo && state.updateInfo.error) {
-      updDesc.textContent = `frame-rust v${state.appVersion} · Check failed (offline or rate-limited)`;
+      updDesc.textContent = t("settings.update.checkFailed", "frame-rust v{version} · Check failed (offline or rate-limited)", {
+        version: state.appVersion,
+      });
     } else {
       updDesc.textContent = `frame-rust v${state.appVersion}`;
     }
@@ -2305,14 +2626,14 @@
     if (!state.appRulesDraft || state.appRulesDraft.length === 0) {
       const li = document.createElement("li");
       li.className = "dir-empty";
-      li.textContent = "No application rules configured yet.";
+      li.textContent = t("settings.rules.empty", "No application rules configured yet.");
       list.appendChild(li);
       return;
     }
     const actionMeta = {
-      pause: { label: "Pause", cls: "is-pause" },
-      keep_running: { label: "Keep Running", cls: "is-keep" },
-      mute: { label: "Mute Audio", cls: "is-mute" },
+      pause: { label: t("settings.appRule.pause", "Pause"), cls: "is-pause" },
+      keep_running: { label: t("settings.appRule.keepRunning", "Keep Running"), cls: "is-keep" },
+      mute: { label: t("settings.appRule.muteAudio", "Mute Audio"), cls: "is-mute" },
     };
     state.appRulesDraft.forEach((rule, idx) => {
       const li = document.createElement("li");
@@ -2329,7 +2650,7 @@
       main.appendChild(badge);
       const rm = document.createElement("button");
       rm.className = "win-btn btn-sm";
-      rm.textContent = "Remove";
+      rm.textContent = t("common.remove", "Remove");
       rm.addEventListener("click", () => {
         state.appRulesDraft.splice(idx, 1);
         post({ cmd: "saveAppRules", rules: state.appRulesDraft });
@@ -2362,7 +2683,7 @@
     sel.innerHTML = "";
     const defOpt = document.createElement("option");
     defOpt.value = "";
-    defOpt.textContent = "All Wallpapers (or Favorites fallback)";
+    defOpt.textContent = t("settings.playlists.allWallpapers", "All Wallpapers (or Favorites fallback)");
     sel.appendChild(defOpt);
     for (const pl of state.playlistsDraft) {
       const opt = document.createElement("option");
@@ -2376,7 +2697,7 @@
     if (state.playlistsDraft.length === 0) {
       const li = document.createElement("li");
       li.className = "dir-empty";
-      li.textContent = "No custom playlists yet. Create one above, then right-click any wallpaper to add it.";
+      li.textContent = t("settings.playlists.empty", "No custom playlists yet. Create one above, then right-click any wallpaper to add it.");
       list.appendChild(li);
       return;
     }
@@ -2390,13 +2711,15 @@
       const count = document.createElement("span");
       count.className = "meta-chip";
       const n = (pl.items || []).length;
-      count.textContent = `${n} wallpaper${n === 1 ? "" : "s"}`;
+      count.textContent = n === 1
+        ? t("settings.playlists.countOne", "{count} wallpaper", { count: n })
+        : t("settings.playlists.countMany", "{count} wallpapers", { count: n });
       main.appendChild(title);
       main.appendChild(count);
       if (state.activePlaylistIdDraft === pl.id) {
         const act = document.createElement("span");
         act.className = "meta-chip is-accent";
-        act.textContent = "Active";
+        act.textContent = t("settings.playlists.active", "Active");
         main.appendChild(act);
       }
       const actions = document.createElement("div");
@@ -2404,7 +2727,7 @@
       if (state.activePlaylistIdDraft !== pl.id) {
         const useBtn = document.createElement("button");
         useBtn.className = "win-btn btn-sm";
-        useBtn.textContent = "Use";
+        useBtn.textContent = t("settings.playlists.use", "Use");
         useBtn.addEventListener("click", () => {
           state.activePlaylistIdDraft = pl.id;
           post({
@@ -2417,7 +2740,7 @@
       }
       const delBtn = document.createElement("button");
       delBtn.className = "win-btn btn-sm";
-      delBtn.textContent = "Delete";
+      delBtn.textContent = t("settings.playlists.delete", "Delete");
       delBtn.addEventListener("click", () => {
         const removed = state.playlistsDraft.splice(idx, 1)[0];
         if (removed && state.activePlaylistIdDraft === removed.id) {
@@ -2545,17 +2868,27 @@
     document.getElementById("ob-start-windows").checked = ob.startWindows;
 
     const p = QUALITY_PRESETS[ob.preset] || QUALITY_PRESETS.high;
-    const presetLabel = ob.preset.charAt(0).toUpperCase() + ob.preset.slice(1);
-    document.getElementById("ob-lib-count").textContent = `${state.library.length} wallpaper${state.library.length === 1 ? "" : "s"}`;
+    const rawPresetLabel = ob.preset.charAt(0).toUpperCase() + ob.preset.slice(1);
+    const presetLabel = t(PRESET_KEYS[ob.preset] || "preset.custom", rawPresetLabel);
+    const libCount = state.library.length;
+    document.getElementById("ob-lib-count").textContent = libCount === 1
+      ? t("ob.libCountOne", "{count} wallpaper", { count: libCount })
+      : t("ob.libCountMany", "{count} wallpapers", { count: libCount });
     document.getElementById("ob-we-status").textContent = state.weInstalled
-      ? "Detected on Steam"
-      : "Not detected (Free sources ready)";
+      ? t("ob.weDetected", "Detected on Steam")
+      : t("ob.weNotDetected", "Not detected (Free sources ready)");
     document.getElementById("ob-profile-summary").textContent =
-      `${presetLabel} · ${ob.fps} FPS · ${p.renderScalePercent}% scale`;
+      t("ob.profileSummary", "{preset} · {fps} FPS · {scale}% scale", {
+        preset: presetLabel,
+        fps: ob.fps,
+        scale: p.renderScalePercent,
+      });
 
     document.getElementById("ob-btn-back").hidden = ob.step <= 1;
     document.getElementById("ob-btn-discover").hidden = ob.step !== 3;
-    document.getElementById("ob-btn-next").textContent = ob.step === 3 ? "Finish" : "Next";
+    document.getElementById("ob-btn-next").textContent = ob.step === 3
+      ? t("ob.finish", "Finish")
+      : t("ob.next", "Next");
   }
 
   function finishOnboarding(openDiscoverAfter) {
@@ -2594,7 +2927,7 @@
     if (state.extraDirsDraft.length === 0) {
       const li = document.createElement("li");
       li.className = "prop-empty";
-      li.textContent = "No extra library folders added.";
+      li.textContent = t("settings.extraDirs.empty", "No extra library folders added.");
       ul.appendChild(li);
       return;
     }
@@ -2606,7 +2939,7 @@
       const btn = document.createElement("button");
       btn.className = "dir-remove";
       btn.textContent = "×";
-      btn.title = "Remove directory";
+      btn.title = t("settings.extraDirs.remove", "Remove directory");
       btn.addEventListener("click", () => {
         state.extraDirsDraft.splice(idx, 1);
         renderExtraDirs();
@@ -2619,9 +2952,15 @@
 
   function renderStatusbar() {
     const el = document.getElementById("footer-summary");
-    const ram = state.status.memoryMb != null ? ` · Worker ${state.status.memoryMb.toFixed(1)} MB` : "";
-    const workers = state.status.workerCount > 1 ? ` (${state.status.workerCount} workers)` : "";
-    el.textContent = `${state.library.length} installed · ${state.monitors.length} display(s)${ram}${workers}`;
+    const ram = state.status.memoryMb != null
+      ? t("statusbar.workerMemory", " · Worker {mb} MB", { mb: state.status.memoryMb.toFixed(1) })
+      : "";
+    const workers = state.status.workerCount > 1
+      ? t("statusbar.workers", " ({count} workers)", { count: state.status.workerCount })
+      : "";
+    const installed = t("statusbar.installed", "{count} installed", { count: state.library.length });
+    const displays = t("statusbar.displays", "{count} display(s)", { count: state.monitors.length });
+    el.textContent = `${installed} · ${displays}${ram}${workers}`;
   }
 
   function switchView(viewName) {
@@ -2832,7 +3171,7 @@
         post({ cmd: "openFolder", path: wp.path });
       } else if (action === "copyId") {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(wp.id).then(() => showToast("info", `Copied ID: ${wp.id}`));
+          navigator.clipboard.writeText(wp.id).then(() => showToast("info", t("toast.copiedId", "Copied ID: {id}", { id: wp.id })));
         }
       } else if (action === "resetProps") {
         state.draftProps = {};
@@ -2840,7 +3179,7 @@
       } else if (action === "removeImported") {
         post({ cmd: "removeImported", path: wp.path });
       } else if (action === "deleteFromDisk") {
-        if (window.confirm(`Permanently delete "${wp.title}" from disk?`)) {
+        if (window.confirm(t("ctx.confirmDelete", "Permanently delete \"{title}\" from disk?", { title: wp.title }))) {
           post({ cmd: "deleteDownloadedWallpaper", path: wp.path });
         }
       } else if (action === "togglePlaylist") {
@@ -2972,7 +3311,7 @@
         percent: 0,
         downloadedBytes: 0,
         totalBytes: state.updateInfo.msiSizeBytes || 0,
-        message: "Connecting to GitHub Releases…",
+        message: t("update.stage.connecting", "Connecting to GitHub Releases…"),
       };
       renderUpdateBanner();
       post({
@@ -3349,6 +3688,7 @@
         playlist_interval_minutes: Number(document.getElementById("set-playlist-interval").value) || 0,
         playlist_favorites_only: document.getElementById("set-playlist-fav").checked,
         playlist_shuffle: document.getElementById("set-playlist-shuffle").checked,
+        language: (document.getElementById("set-language") && document.getElementById("set-language").value) || (state.settings && state.settings.language) || "en",
         we_assets_override: weAssets.length > 0 ? weAssets : null,
         extra_library_dirs: state.extraDirsDraft,
       });
@@ -3393,6 +3733,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    captureI18nDefaults();
     wireEvents();
     post({ cmd: "bootstrap" });
   });

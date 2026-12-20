@@ -8,6 +8,7 @@ pub mod archive;
 pub mod autostart;
 pub mod catalog;
 pub mod hotkeys;
+pub mod i18n;
 pub mod instance;
 pub mod ipc;
 pub mod protocol;

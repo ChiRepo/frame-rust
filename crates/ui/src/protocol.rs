@@ -44,6 +44,9 @@ const INDEX_HTML: &str = include_str!("../assets/index.html");
 const STYLES_CSS: &str = include_str!("../assets/styles.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 
+/// Embedded Simplified Chinese translation catalog (served only when `zh-CN` is selected).
+pub const ZH_CN_JSON: &str = include_str!("../assets/i18n/zh-CN.json");
+
 /// Embedded `frame-rust` application logo PNG (used in the UI header and taskbar).
 pub const APP_LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 
@@ -77,6 +80,7 @@ impl PreviewRegistry {
 /// Handles a WebView2 custom-protocol request for `https://frameui.localhost/...`.
 pub fn serve_ui_request(
     previews: &PreviewRegistry,
+    language: &str,
     request: &Request<Vec<u8>>,
 ) -> Response<Cow<'static, [u8]>> {
     let raw_path = request.uri().path();
@@ -89,6 +93,11 @@ pub fn serve_ui_request(
             StatusCode::OK,
             "application/javascript; charset=utf-8",
             APP_JS,
+        ),
+        "i18n/zh-CN.json" if language == "zh-CN" => text_response(
+            StatusCode::OK,
+            "application/json; charset=utf-8",
+            ZH_CN_JSON,
         ),
         "logo.png" => Response::builder()
             .status(StatusCode::OK)
@@ -703,14 +712,14 @@ mod tests {
             .uri("https://frameui.localhost/preview/..%2Fsecret.png")
             .body(Vec::new())
             .unwrap();
-        let resp = serve_ui_request(&registry, &bad_req);
+        let resp = serve_ui_request(&registry, "en", &bad_req);
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
         let missing_req = Request::builder()
             .uri("https://frameui.localhost/preview/nonexistent")
             .body(Vec::new())
             .unwrap();
-        let resp2 = serve_ui_request(&registry, &missing_req);
+        let resp2 = serve_ui_request(&registry, "en", &missing_req);
         assert_eq!(resp2.status(), StatusCode::NOT_FOUND);
     }
 
@@ -732,15 +741,35 @@ mod tests {
             .body(Vec::new())
             .unwrap();
         assert_eq!(
-            serve_ui_request(&registry, &html_req).status(),
+            serve_ui_request(&registry, "en", &html_req).status(),
             StatusCode::OK
+        );
+
+        let i18n_req = Request::builder()
+            .uri("https://frameui.localhost/i18n/zh-CN.json")
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(
+            serve_ui_request(&registry, "en", &i18n_req).status(),
+            StatusCode::NOT_FOUND
+        );
+        let i18n_resp = serve_ui_request(&registry, "zh-CN", &i18n_req);
+        assert_eq!(i18n_resp.status(), StatusCode::OK);
+        assert_eq!(
+            i18n_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+        let value: serde_json::Value = serde_json::from_slice(i18n_resp.body()).unwrap();
+        assert_eq!(
+            value.get("tray.exit").and_then(serde_json::Value::as_str),
+            Some("退出")
         );
 
         let prev_req = Request::builder()
             .uri("https://frameui.localhost/preview/item_0")
             .body(Vec::new())
             .unwrap();
-        let prev_resp = serve_ui_request(&registry, &prev_req);
+        let prev_resp = serve_ui_request(&registry, "en", &prev_req);
         assert_eq!(prev_resp.status(), StatusCode::OK);
         assert_eq!(
             prev_resp.headers().get(header::CONTENT_TYPE).unwrap(),
@@ -762,7 +791,7 @@ mod tests {
             .uri("https://frameui.localhost/preview/thumb_test?mode=thumb&v=1_1")
             .body(Vec::new())
             .unwrap();
-        let thumb_resp = serve_ui_request(&registry, &thumb_req);
+        let thumb_resp = serve_ui_request(&registry, "en", &thumb_req);
         assert_eq!(thumb_resp.status(), StatusCode::OK);
         assert_eq!(
             thumb_resp.headers().get(header::CONTENT_TYPE).unwrap(),
@@ -790,7 +819,7 @@ mod tests {
             .body(Vec::new())
             .unwrap();
         assert_eq!(
-            serve_ui_request(&registry, &bad_vid_req).status(),
+            serve_ui_request(&registry, "en", &bad_vid_req).status(),
             StatusCode::NOT_FOUND
         );
 

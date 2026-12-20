@@ -63,7 +63,7 @@ pub use pause::{
 #[cfg(windows)]
 pub use pause::{query_battery_saver_active, query_on_battery_power, sample_live_pause_signals};
 #[cfg(windows)]
-pub use tray::SystemTrayIcon;
+pub use tray::{SystemTrayIcon, TrayLabels};
 #[cfg(windows)]
 pub use window::{Synthetic24h2Host, WallpaperWindow};
 

@@ -42,6 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR};
 
+use crate::i18n::tr_or;
 use crate::protocol::APP_LOGO_PNG;
 
 static NEXT_UI_CLASS_ID: AtomicUsize = AtomicUsize::new(1);
@@ -389,23 +390,55 @@ pub fn wait_for_ui_messages_or_event(
 /// Opens a native Windows File Explorer dialog (`IFileOpenDialog`) filtered to wallpaper files
 /// (videos, GIFs, images, HTML web wallpapers, applications, and `.pkg` scenes).
 #[must_use]
-pub fn pick_wallpaper_file_dialog(owner: Option<HWND>) -> Option<PathBuf> {
-    let title_wide = encode_wide("Import Wallpaper File");
-    let f_all_n = encode_wide("All Supported Wallpapers");
+pub fn pick_wallpaper_file_dialog(owner: Option<HWND>, language: &str) -> Option<PathBuf> {
+    let title_wide = encode_wide(tr_or(
+        language,
+        "dialog.importFileTitle",
+        "Import Wallpaper File",
+    ));
+    let f_all_n = encode_wide(tr_or(
+        language,
+        "dialog.filter.all",
+        "All Supported Wallpapers",
+    ));
     let f_all_s = encode_wide(
         "*.mp4;*.mkv;*.webm;*.mov;*.avi;*.gif;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.html;*.htm;*.exe;*.pkg;*.json;*.zip;*.7z",
     );
-    let f_vid_n = encode_wide("Video & GIF (*.mp4, *.mkv, *.webm, *.gif)");
+    let f_vid_n = encode_wide(tr_or(
+        language,
+        "dialog.filter.video",
+        "Video & GIF (*.mp4, *.mkv, *.webm, *.gif)",
+    ));
     let f_vid_s = encode_wide("*.mp4;*.mkv;*.webm;*.mov;*.avi;*.gif");
-    let f_img_n = encode_wide("Images (*.png, *.jpg, *.webp)");
+    let f_img_n = encode_wide(tr_or(
+        language,
+        "dialog.filter.images",
+        "Images (*.png, *.jpg, *.webp)",
+    ));
     let f_img_s = encode_wide("*.png;*.jpg;*.jpeg;*.webp;*.bmp");
-    let f_web_n = encode_wide("Web & Application (*.html, *.exe)");
+    let f_web_n = encode_wide(tr_or(
+        language,
+        "dialog.filter.web",
+        "Web & Application (*.html, *.exe)",
+    ));
     let f_web_s = encode_wide("*.html;*.htm;*.exe");
-    let f_scn_n = encode_wide("Wallpaper Engine Scene (project.json, *.pkg)");
+    let f_scn_n = encode_wide(tr_or(
+        language,
+        "dialog.filter.scene",
+        "Wallpaper Engine Scene (project.json, *.pkg)",
+    ));
     let f_scn_s = encode_wide("project.json;*.pkg;scene.json");
-    let f_l2d_n = encode_wide("Live2D Cubism Model (*.model3.json)");
+    let f_l2d_n = encode_wide(tr_or(
+        language,
+        "dialog.filter.live2d",
+        "Live2D Cubism Model (*.model3.json)",
+    ));
     let f_l2d_s = encode_wide("*.model3.json");
-    let f_arc_n = encode_wide("Wallpaper & Live2D Archives (*.zip, *.7z)");
+    let f_arc_n = encode_wide(tr_or(
+        language,
+        "dialog.filter.archives",
+        "Wallpaper & Live2D Archives (*.zip, *.7z)",
+    ));
     let f_arc_s = encode_wide("*.zip;*.7z");
 
     let filters = [
