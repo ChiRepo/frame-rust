@@ -583,7 +583,7 @@ impl ParticleCustomShader {
             fs_samplers,
             constants,
             textures,
-            max_count,
+            max_count.max(1),
         ))
     }
 
@@ -698,7 +698,7 @@ impl ParticleCustomShader {
             Arc::clone(&self.fs_samplers),
             Arc::clone(&self.constants),
             Arc::clone(&self.textures),
-            max_count,
+            max_count.max(1),
         )
     }
 
@@ -1081,6 +1081,7 @@ impl ParticleLayer {
         let json = assets.read_text(particle_path)?;
         let def = ParticleDefinition::parse_str(&json).ok()?;
         let mut ov = ParticleInstanceOverride::from_json(instance_override, user_props);
+        let raw_ov_count = ov.count;
         let density = density_scale.clamp(0.25, 1.0);
         ov.count *= density;
         ov.rate *= density;
@@ -1172,7 +1173,11 @@ impl ParticleLayer {
         let base_max = child_maxcount_cap
             .map_or(raw_base_max, |cap| raw_base_max.min(cap.clamp(1, 4096)))
             as f32;
-        let max_count = ((base_max * ov.count).round() as usize).clamp(1, 4096);
+        // Match WE's C++ integer truncation (`int(maxcount * count)`): when an explicit
+        // `instanceoverride.count` scales a system below 1 (e.g. `magic_charge_rays` `8 * 0.07 = 0.56`),
+        // it emits 0 particles instead of rounding up to 1. Quality `density_scale` alone never
+        // zeroes out a `>= 1` emitter.
+        let max_count = effective_particle_max_count(base_max, raw_ov_count, ov.count);
         let avg_lifetime = def
             .initializer
             .iter()
@@ -1389,7 +1394,7 @@ impl ParticleLayer {
                 renderer_kind,
                 RendererKind::SpriteTrail { .. } | RendererKind::RopeTrail { .. }
             ),
-            max_count,
+            max_count.max(1),
             target_format,
             blend,
             depth_stencil.clone(),
@@ -1428,7 +1433,7 @@ impl ParticleLayer {
 
         let instance_buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some(&format!("particle-inst-{name}")),
-            size: (max_count * size_of::<ParticleInstance>()) as u64,
+            size: (max_count.max(1) * size_of::<ParticleInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1684,7 +1689,7 @@ impl ParticleLayer {
         });
         let instance_buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some(&format!("particle-dyn-inst-{name}")),
-            size: (self.max_count * size_of::<ParticleInstance>()) as u64,
+            size: (self.max_count.max(1) * size_of::<ParticleInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2136,6 +2141,9 @@ impl ParticleLayer {
     }
 
     fn step_once(&self, dt: f32, cursor_local: [f32; 3]) {
+        if self.max_count == 0 {
+            return;
+        }
         let mut st = self.state.borrow_mut();
         st.sim_time += dt;
         let sim_time = st.sim_time;
@@ -2636,6 +2644,14 @@ fn particle_blend_state(blending: Option<&str>) -> wgpu::BlendState {
     }
 }
 
+fn effective_particle_max_count(base_max: f32, raw_ov_count: f32, scaled_ov_count: f32) -> usize {
+    if base_max * raw_ov_count < 1.0 {
+        0
+    } else {
+        ((base_max * scaled_ov_count).floor() as usize).clamp(1, 4096)
+    }
+}
+
 fn rng_exp_range(rng: &mut FastRng, lo: f32, hi: f32, exponent: f32) -> f32 {
     let u = rng.f01().powf(exponent);
     lo + (hi - lo) * u
@@ -2733,5 +2749,12 @@ mod tests {
             avg > 90.0 && avg < 150.0,
             "expected skewed avg ~117, got {avg}"
         );
+
+        // `magic_charge_rays` (`maxcount = 8`) with `instanceoverride.count = 0.07`: `8 * 0.07 = 0.56` -> 0.
+        assert_eq!(effective_particle_max_count(8.0, 0.07, 0.07), 0);
+        // `magic_charge` (`maxcount = 32`) with `instanceoverride.count = 0.07`: `32 * 0.07 = 2.24` -> 2.
+        assert_eq!(effective_particle_max_count(32.0, 0.07, 0.07), 2);
+        // User quality `density_scale` alone must not zero out a 1-particle system.
+        assert_eq!(effective_particle_max_count(1.0, 1.0, 0.5), 1);
     }
 }
