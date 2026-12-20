@@ -729,28 +729,39 @@ globalThis.__weHasAudioBuffers = function() {
 globalThis.__weHasMediaListeners = function() {
     for (let i = 0; i < globalThis.__weScripts.length; i++) {
         const rec = globalThis.__weScripts[i];
-        if (rec && (rec.mediaPropertiesChanged || rec.mediaPlaybackChanged)) {
+        if (rec && (rec.mediaPropertiesChanged || rec.mediaPlaybackChanged || rec.mediaTimelineChanged || rec.mediaStatusChanged)) {
             return true;
         }
     }
     return false;
 };
 
-globalThis.__weDispatchMedia = function(propsEvent, playbackState) {
+globalThis.__weDispatchMedia = function(propsEvent, playbackState, positionSec, durationSec) {
+    const statusEvent = { enabled: true };
     const playbackEvent = {
         state: playbackState,
         isPlaying() { return playbackState === 1; },
         isPaused() { return playbackState === 2; },
         isStopped() { return playbackState === 0; },
     };
+    const timelineEvent = {
+        position: Number(positionSec) || 0,
+        duration: Number(durationSec) || 0,
+    };
     for (let i = 0; i < globalThis.__weScripts.length; i++) {
         const rec = globalThis.__weScripts[i];
         if (!rec) continue;
+        if (rec.mediaStatusChanged) {
+            try { rec.mediaStatusChanged(statusEvent); } catch (_) {}
+        }
         if (rec.mediaPropertiesChanged) {
             try { rec.mediaPropertiesChanged(propsEvent); } catch (_) {}
         }
         if (rec.mediaPlaybackChanged) {
             try { rec.mediaPlaybackChanged(playbackEvent); } catch (_) {}
+        }
+        if (rec.mediaTimelineChanged) {
+            try { rec.mediaTimelineChanged(timelineEvent); } catch (_) {}
         }
     }
 };
@@ -930,6 +941,8 @@ pub(crate) fn wrap_scenescript_factory(source: &str) -> String {
              _hovered: false,\n\
              mediaPropertiesChanged: typeof mediaPropertiesChanged === 'function' ? mediaPropertiesChanged : null,\n\
              mediaPlaybackChanged: typeof mediaPlaybackChanged === 'function' ? mediaPlaybackChanged : null,\n\
+             mediaTimelineChanged: typeof mediaTimelineChanged === 'function' ? mediaTimelineChanged : null,\n\
+             mediaStatusChanged: typeof mediaStatusChanged === 'function' ? mediaStatusChanged : null,\n\
              applyUserProperties: typeof applyUserProperties === 'function' ? applyUserProperties : null,\n\
          }};\n\
          }})"

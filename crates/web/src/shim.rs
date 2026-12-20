@@ -190,6 +190,13 @@ pub fn build_preload_shim_js_with_options(
     mediaPlaybackListeners: [],
     mediaTimelineListeners: [],
     mediaThumbnailListeners: [],
+    lastMediaStatus: null,
+    lastMediaProperties: null,
+    lastMediaPlayback: null,
+    lastMediaTimeline: null,
+    lastMediaThumbnail: null,
+    notifiedAudioListener: false,
+    notifiedMediaListener: false,
     randomFileCallbacks: Object.create(null),
     nextRandomReqId: 1,
     initialUserProps: {initial_user_props_json},
@@ -363,39 +370,71 @@ pub fn build_preload_shim_js_with_options(
     }}),
   }});
 
+  function __notifyHostListener(kind) {{
+    if (window.ipc && typeof window.ipc.postMessage === "function") {{
+      try {{
+        window.ipc.postMessage(JSON.stringify({{ type: "listenerRegistered", kind: kind }}));
+      }} catch (_) {{}}
+    }}
+  }}
+
   window.wallpaperRegisterAudioListener = function(callback) {{
     if (typeof callback === "function") {{
       state.audioListeners.push(callback);
+      if (!state.notifiedAudioListener) {{
+        state.notifiedAudioListener = true;
+        __notifyHostListener("audio");
+      }}
     }}
   }};
 
   window.wallpaperRegisterMediaStatusListener = function(callback) {{
     if (typeof callback === "function") {{
       state.mediaStatusListeners.push(callback);
+      if (state.lastMediaStatus !== null) {{
+        try {{ callback(state.lastMediaStatus); }} catch (_) {{}}
+      }}
+      __notifyHostListener("media");
     }}
   }};
 
   window.wallpaperRegisterMediaPropertiesListener = function(callback) {{
     if (typeof callback === "function") {{
       state.mediaPropertiesListeners.push(callback);
+      if (state.lastMediaProperties !== null) {{
+        try {{ callback(state.lastMediaProperties); }} catch (_) {{}}
+      }}
+      __notifyHostListener("media");
     }}
   }};
 
   window.wallpaperRegisterMediaPlaybackListener = function(callback) {{
     if (typeof callback === "function") {{
       state.mediaPlaybackListeners.push(callback);
+      if (state.lastMediaPlayback !== null) {{
+        try {{ callback(state.lastMediaPlayback); }} catch (_) {{}}
+      }}
+      __notifyHostListener("media");
     }}
   }};
 
   window.wallpaperRegisterMediaTimelineListener = function(callback) {{
     if (typeof callback === "function") {{
       state.mediaTimelineListeners.push(callback);
+      if (state.lastMediaTimeline !== null) {{
+        try {{ callback(state.lastMediaTimeline); }} catch (_) {{}}
+      }}
+      __notifyHostListener("media");
     }}
   }};
 
   window.wallpaperRegisterMediaThumbnailListener = function(callback) {{
     if (typeof callback === "function") {{
       state.mediaThumbnailListeners.push(callback);
+      if (state.lastMediaThumbnail !== null) {{
+        try {{ callback(state.lastMediaThumbnail); }} catch (_) {{}}
+      }}
+      __notifyHostListener("media");
     }}
   }};
 
@@ -566,20 +605,25 @@ pub fn build_preload_shim_js_with_options(
     }},
     dispatchMediaStatus: function(enabled) {{
       const ev = {{ enabled: Boolean(enabled) }};
+      state.lastMediaStatus = ev;
       for (const cb of state.mediaStatusListeners) {{ try {{ cb(ev); }} catch (_) {{}} }}
     }},
     dispatchMediaProperties: function(ev) {{
+      state.lastMediaProperties = ev;
       for (const cb of state.mediaPropertiesListeners) {{ try {{ cb(ev); }} catch (_) {{}} }}
     }},
     dispatchMediaPlayback: function(playbackState) {{
       const ev = {{ state: playbackState }};
+      state.lastMediaPlayback = ev;
       for (const cb of state.mediaPlaybackListeners) {{ try {{ cb(ev); }} catch (_) {{}} }}
     }},
     dispatchMediaTimeline: function(position, duration) {{
       const ev = {{ position: position, duration: duration }};
+      state.lastMediaTimeline = ev;
       for (const cb of state.mediaTimelineListeners) {{ try {{ cb(ev); }} catch (_) {{}} }}
     }},
     dispatchMediaThumbnail: function(ev) {{
+      state.lastMediaThumbnail = ev;
       for (const cb of state.mediaThumbnailListeners) {{ try {{ cb(ev); }} catch (_) {{}} }}
     }},
     dispatchMouseMove: function(clientX, clientY) {{
@@ -806,6 +850,10 @@ mod tests {
         let shim = build_preload_shim_js(r#"{"speed":{"value":2}}"#, r#"{"fps":30}"#);
         assert!(shim.contains("wallpaperRegisterAudioListener"));
         assert!(shim.contains("wallpaperRegisterMediaPropertiesListener"));
+        assert!(shim.contains("wallpaperRegisterMediaTimelineListener"));
+        assert!(shim.contains("lastMediaProperties"));
+        assert!(shim.contains("lastMediaTimeline"));
+        assert!(shim.contains("listenerRegistered"));
         assert!(shim.contains("wallpaperRequestRandomFileForProperty"));
         assert!(shim.contains("PLAYBACK_PLAYING: 1"));
         assert!(shim.contains(r#"Object.defineProperty(window, "wallpaperPropertyListener""#));

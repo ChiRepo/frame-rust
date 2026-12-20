@@ -477,6 +477,8 @@ impl SceneScriptEngine {
         })
         .to_string();
         let state_u32 = snap.state.as_we_u32();
+        let pos_sec = snap.position_sec;
+        let dur_sec = snap.duration_sec;
         let _ = self.with_timeout(|ctx| {
             let dispatch: Function = ctx
                 .globals()
@@ -486,7 +488,7 @@ impl SceneScriptEngine {
                 .eval(format!("({props_json})"))
                 .map_err(|e| ScriptError::RuntimeInit(e.to_string()))?;
             dispatch
-                .call::<_, ()>((props_obj, state_u32))
+                .call::<_, ()>((props_obj, state_u32, pos_sec, dur_sec))
                 .map_err(|e| ScriptError::RuntimeInit(e.to_string()))?;
             Ok(())
         });
@@ -1283,10 +1285,56 @@ export function update(v) {
             title: "Suburbs".into(),
             artist: "ChillLofi".into(),
             state: MediaPlaybackState::Playing,
+            position_sec: 12.5,
+            duration_sec: 180.0,
             ..Default::default()
         });
         assert_eq!(engine.update_string(h_artist, ""), "ChillLofi");
         assert!((engine.update_f32(h_sib, 1.0) - 0.42).abs() < 1e-4);
+    }
+
+    #[test]
+    fn media_timeline_and_status_listeners_receive_dispatched_events() {
+        use frame_audio::MediaPlaybackState;
+
+        let props = BTreeMap::new();
+        let mut engine = SceneScriptEngine::new((1920, 1080), &props).expect("init engine");
+        let script = r#"
+'use strict';
+let lastSummary = 'waiting';
+export function mediaStatusChanged(ev) {
+    if (ev && ev.enabled) lastSummary = 'enabled';
+}
+export function mediaTimelineChanged(ev) {
+    lastSummary = Math.round(ev.position) + '/' + Math.round(ev.duration);
+}
+export function update() {
+    return lastSummary;
+}
+"#;
+        let (h, _) = engine
+            .compile_property(
+                "lyrics_pos",
+                script,
+                None,
+                &props,
+                &ScriptValue::String("waiting".into()),
+                &ScriptLayerInfo {
+                    name: "Lyrics".into(),
+                    ..Default::default()
+                },
+            )
+            .expect("compile timeline listener");
+        assert!(engine.uses_media());
+        engine.dispatch_media(&MediaMetadataSnapshot {
+            title: "Song".into(),
+            artist: "Band".into(),
+            state: MediaPlaybackState::Playing,
+            position_sec: 42.0,
+            duration_sec: 210.0,
+            ..Default::default()
+        });
+        assert_eq!(engine.update_string(h, ""), "42/210");
     }
 
     #[test]

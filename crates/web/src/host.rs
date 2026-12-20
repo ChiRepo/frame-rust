@@ -28,6 +28,11 @@ use crate::shim::{
 pub enum WebIpcMessage {
     /// Page finished parsing and `window.__frameBridge` is ready.
     DomReady,
+    /// Wallpaper registered a Wallpaper Engine audio (`"audio"`) or media (`"media"`) listener.
+    ListenerRegistered {
+        /// Listener family (`"audio"` or `"media"`).
+        kind: String,
+    },
     /// Wallpaper called `window.wallpaperRequestRandomFileForProperty(propertyName, cb)`.
     RequestRandomFile {
         /// Internal request ID to match the JS callback.
@@ -71,6 +76,9 @@ pub struct WebWallpaperView {
     _web_context: WebContext,
     paused: bool,
     muted: bool,
+    wants_audio: bool,
+    wants_media: bool,
+    needs_media_resync: bool,
     ipc_inbox: Arc<Mutex<Vec<WebIpcMessage>>>,
     directory_bindings: BTreeMap<String, PathBuf>,
     random_counter: usize,
@@ -184,6 +192,13 @@ impl WebWallpaperView {
                         let msg_type = val.get("type").and_then(Value::as_str).unwrap_or("");
                         let parsed = match msg_type {
                             "domReady" => Some(WebIpcMessage::DomReady),
+                            "listenerRegistered" => Some(WebIpcMessage::ListenerRegistered {
+                                kind: val
+                                    .get("kind")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                            }),
                             "requestRandomFile" => Some(WebIpcMessage::RequestRandomFile {
                                 id: val.get("id").and_then(Value::as_u64).unwrap_or(0),
                                 property_name: val
@@ -235,6 +250,9 @@ impl WebWallpaperView {
             _web_context: web_context,
             paused: false,
             muted: config.muted,
+            wants_audio: false,
+            wants_media: false,
+            needs_media_resync: false,
             ipc_inbox,
             directory_bindings: BTreeMap::new(),
             random_counter: 0,
@@ -268,6 +286,9 @@ impl WebWallpaperView {
             MemoryUsageLevel::Normal
         });
         self.paused = paused;
+        if !paused {
+            self.needs_media_resync = true;
+        }
         Ok(())
     }
 
@@ -275,6 +296,26 @@ impl WebWallpaperView {
     #[must_use]
     pub const fn is_paused(&self) -> bool {
         self.paused
+    }
+
+    /// Returns `true` if the web page called `window.wallpaperRegisterAudioListener`.
+    #[must_use]
+    pub const fn wants_audio(&self) -> bool {
+        self.wants_audio
+    }
+
+    /// Returns `true` if the web page called any `window.wallpaperRegisterMedia*Listener`.
+    #[must_use]
+    pub const fn wants_media(&self) -> bool {
+        self.wants_media
+    }
+
+    /// Returns `true` once after `DomReady`, late media listener registration, or unpausing
+    /// so the host pushes the current SMTC media snapshot + timeline immediately.
+    pub const fn take_media_resync_needed(&mut self) -> bool {
+        let flag = self.needs_media_resync;
+        self.needs_media_resync = false;
+        flag
     }
 
     /// Mutes or unmutes `<audio>`/`<video>` and Web Audio contexts inside the web wallpaper at runtime.
@@ -304,10 +345,23 @@ impl WebWallpaperView {
         };
 
         for msg in &messages {
-            if let WebIpcMessage::RequestRandomFile { id, property_name } = msg {
-                let picked = self.pick_random_file(property_name).unwrap_or_default();
-                if let Ok(js) = build_resolve_random_file_js(*id, property_name, &picked) {
-                    let _ = self.webview.evaluate_script(&js);
+            match msg {
+                WebIpcMessage::DomReady => {
+                    self.needs_media_resync = true;
+                }
+                WebIpcMessage::ListenerRegistered { kind } => match kind.as_str() {
+                    "audio" => self.wants_audio = true,
+                    "media" => {
+                        self.wants_media = true;
+                        self.needs_media_resync = true;
+                    }
+                    _ => {}
+                },
+                WebIpcMessage::RequestRandomFile { id, property_name } => {
+                    let picked = self.pick_random_file(property_name).unwrap_or_default();
+                    if let Ok(js) = build_resolve_random_file_js(*id, property_name, &picked) {
+                        let _ = self.webview.evaluate_script(&js);
+                    }
                 }
             }
         }
@@ -386,9 +440,18 @@ impl WebWallpaperView {
 
     /// Notifies `wallpaperRegisterMediaTimelineListener`.
     pub fn push_media_timeline(&self, ev: MediaTimelineEvent) -> Result<()> {
+        let pos = if ev.position.is_finite() {
+            ev.position.max(0.0)
+        } else {
+            0.0
+        };
+        let dur = if ev.duration.is_finite() {
+            ev.duration.max(0.0)
+        } else {
+            0.0
+        };
         let js = format!(
-            "window.__frameBridge && window.__frameBridge.dispatchMediaTimeline({}, {});",
-            ev.position, ev.duration
+            "window.__frameBridge && window.__frameBridge.dispatchMediaTimeline({pos:.3}, {dur:.3});"
         );
         self.webview
             .evaluate_script(&js)

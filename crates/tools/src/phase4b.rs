@@ -97,6 +97,8 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
             album_title: "A Night at the Opera".to_string(),
             album_artist: "Queen".to_string(),
             state: AudioMediaPlaybackState::Playing,
+            position_sec: 42.0,
+            duration_sec: 354.0,
         });
         // Warm up fade-in scripts (e.g. `timerIn = 2.0s` + `fadeInDur = 0.5s`) before final capture.
         let mut t = 0.0f32;

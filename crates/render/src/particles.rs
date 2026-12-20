@@ -26,9 +26,10 @@ use crate::we_shader::{ReflectedUniform, translate_we_shader_pair};
 /// Instanced WGSL shader rendering rotated `sprite` billboards and velocity-stretched `spritetrail` quads.
 const PARTICLE_WGSL: &str = r#"
 struct ParticleUniforms {
-    mvp: mat4x4<f32>,
+    model: mat4x4<f32>,
+    vp: mat4x4<f32>,
     tint: vec4<f32>,   // rgb = layer color * brightness, a = layer alpha
-    params: vec4<f32>, // x = channel_mode (0=RGBA, 1=R8 alpha, 2=RG88 luma+alpha)
+    params: vec4<f32>, // x = channel_mode (0=RGBA, 1=R8 alpha, 2=RG88 luma+alpha), w = overbright
 };
 
 @group(0) @binding(0) var<uniform> u: ParticleUniforms;
@@ -37,7 +38,7 @@ struct ParticleUniforms {
 
 struct InstIn {
     @location(0) pos_rot: vec4<f32>,      // xyz = local pos, w = unused/flags
-    @location(1) axis_size: vec4<f32>,    // xy = unit right/up basis (cos, sin), z = width, w = height
+    @location(1) axis_size: vec4<f32>,    // xy = unit up basis (sin, cos), z = width, w = height
     @location(2) color_rgba: vec4<f32>,   // rgba
     @location(3) uv_rect: vec4<f32>,      // u0, v0, u1, v1
 };
@@ -68,17 +69,26 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstIn) -> VsOut {
     );
 
     let c = corners[vid];
-    let dir = inst.axis_size.xy; // unit "up" direction along trail or rotated sprite axis
+    // Transform emitter-local particle position by `u.model` (so object `scale` stretches
+    // the emission volume and velocity field), while rotating the sprite's billboard axes
+    // by the normalized 2D model rotation without stretching individual sprite quads by
+    // non-uniform object scale (matching WE's `g_OrientationRight/Up` billboard behavior).
+    let world_center = (u.model * vec4<f32>(inst.pos_rot.xyz, 1.0)).xyz;
+    let m0 = u.model[0].xy;
+    let m1 = u.model[1].xy;
+    let raw_dir = m0 * inst.axis_size.x + m1 * inst.axis_size.y;
+    let dir_len = length(raw_dir);
+    let dir = select(inst.axis_size.xy, raw_dir / dir_len, dir_len > 1e-5);
     let right = vec2<f32>(dir.y, -dir.x);
     let offset_2d = right * (c.x * inst.axis_size.z) + dir * (c.y * inst.axis_size.w);
-    let local_pos = vec3<f32>(
-        inst.pos_rot.x + offset_2d.x,
-        inst.pos_rot.y + offset_2d.y,
-        inst.pos_rot.z,
+    let world_pos = vec3<f32>(
+        world_center.x + offset_2d.x,
+        world_center.y + offset_2d.y,
+        world_center.z,
     );
 
     var out: VsOut;
-    out.pos = u.mvp * vec4<f32>(local_pos, 1.0);
+    out.pos = u.vp * vec4<f32>(world_pos, 1.0);
     let uv01 = uvs[vid];
     out.uv = vec2<f32>(
         mix(inst.uv_rect.x, inst.uv_rect.z, uv01.x),
@@ -99,7 +109,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // R8: white RGB with alpha in R
         tex_c = vec4<f32>(1.0, 1.0, 1.0, raw.r);
     }
-    return tex_c * in.color;
+    let c = tex_c * in.color;
+    return vec4<f32>(c.rgb * u.params.w, c.a);
 }
 "#;
 
@@ -108,7 +119,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 /// + `ComputeScreenRefractionTangents` + `_rt_FullFrameBuffer` background sampling).
 const PARTICLE_REFRACT_WGSL: &str = r#"
 struct ParticleUniforms {
-    mvp: mat4x4<f32>,
+    model: mat4x4<f32>,
+    vp: mat4x4<f32>,
     tint: vec4<f32>,   // rgb = layer color * brightness, a = layer alpha
     params: vec4<f32>, // x = channel_mode, y = normal_mode (0=none, 1=RG88, 2=WX_swizzled), z = refract_amount, w = overbright
 };
@@ -156,16 +168,21 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstIn) -> VsOut {
     );
 
     let c = corners[vid];
-    let dir = inst.axis_size.xy;
+    let world_center = (u.model * vec4<f32>(inst.pos_rot.xyz, 1.0)).xyz;
+    let m0 = u.model[0].xy;
+    let m1 = u.model[1].xy;
+    let raw_dir = m0 * inst.axis_size.x + m1 * inst.axis_size.y;
+    let dir_len = length(raw_dir);
+    let dir = select(inst.axis_size.xy, raw_dir / dir_len, dir_len > 1e-5);
     let right = vec2<f32>(dir.y, -dir.x);
     let offset_2d = right * (c.x * inst.axis_size.z) + dir * (c.y * inst.axis_size.w);
-    let local_pos = vec3<f32>(
-        inst.pos_rot.x + offset_2d.x,
-        inst.pos_rot.y + offset_2d.y,
-        inst.pos_rot.z,
+    let world_pos = vec3<f32>(
+        world_center.x + offset_2d.x,
+        world_center.y + offset_2d.y,
+        world_center.z,
     );
 
-    let clip = u.mvp * vec4<f32>(local_pos, 1.0);
+    let clip = u.vp * vec4<f32>(world_pos, 1.0);
     var out: VsOut;
     out.pos = clip;
     out.clip_pos = clip;
@@ -222,7 +239,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct ParticleUniforms {
-    mvp: [f32; 16],
+    model: [f32; 16],
+    vp: [f32; 16],
     tint: [f32; 4],
     params: [f32; 4],
 }
@@ -1928,7 +1946,8 @@ impl ParticleLayer {
         }
 
         let ubo = ParticleUniforms {
-            mvp: frame.mvp,
+            model: frame.model,
+            vp: frame.vp,
             tint: [
                 self.color[0] * self.brightness,
                 self.color[1] * self.brightness,
@@ -2248,16 +2267,16 @@ impl ParticleLayer {
                         let smin = op.get_f32("scalemin").unwrap_or(0.0);
                         let smax = op.get_f32("scalemax").unwrap_or(1.0);
                         let freq = fmin + (fmax - fmin) * (p.seed * 7.13).fract();
-                        let wave = 0.5 + 0.5 * (sim_time * freq + p.seed * TAU).sin();
+                        let wave = 0.5 + 0.5 * (p.age * freq + p.seed * TAU).sin();
                         p.alpha *= smin + (smax - smin) * wave;
                     }
                     "oscillatesize" => {
                         let fmin = op.get_f32("frequencymin").unwrap_or(1.0);
                         let fmax = op.get_f32("frequencymax").unwrap_or(fmin).max(fmin);
                         let smin = op.get_f32("scalemin").unwrap_or(0.8);
-                        let smax = op.get_f32("scalemax").unwrap_or(1.2);
+                        let smax = op.get_f32("scalemax").unwrap_or(1.0);
                         let freq = fmin + (fmax - fmin) * (p.seed * 11.37).fract();
-                        let wave = 0.5 + 0.5 * (sim_time * freq + p.seed * TAU).sin();
+                        let wave = 0.5 + 0.5 * (p.age * freq + p.seed * TAU).sin();
                         p.size *= smin + (smax - smin) * wave;
                     }
                     "oscillateposition" => {
@@ -2399,15 +2418,20 @@ impl ParticleLayer {
                 ..
             } => {
                 let theta = rng.range(0.0, TAU);
-                let u = rng.range(-1.0, 1.0);
-                let sin_phi = (1.0 - u * u).max(0.0).sqrt();
-                let dir = [sin_phi * theta.cos(), sin_phi * theta.sin(), u];
-                // Uniform 3D spherical volume sampling (`cbrt`) when Z spread is active;
-                // uniform 2D disc sampling (`sqrt`) for flat XY emitters.
-                let r_frac = if directions[2].abs() > 1e-4 && dist_max[2].abs() > 1e-4 {
-                    rng.f01().cbrt()
+                // Uniform 3D spherical volume sampling when Z spread is active;
+                // true uniform 2D disc sampling (`[cos(theta), sin(theta), 0] * sqrt(r)`)
+                // for flat XY emitters so particles distribute evenly out to `dist_max`
+                // instead of bunching into the center.
+                let is_3d = directions[2].abs() > 1e-4 && dist_max[2].abs() > 1e-4;
+                let (dir, r_frac) = if is_3d {
+                    let u = rng.range(-1.0, 1.0);
+                    let sin_phi = (1.0 - u * u).max(0.0).sqrt();
+                    (
+                        [sin_phi * theta.cos(), sin_phi * theta.sin(), u],
+                        rng.f01().cbrt(),
+                    )
                 } else {
-                    rng.f01().sqrt()
+                    ([theta.cos(), theta.sin(), 0.0], rng.f01().sqrt())
                 };
                 [
                     origin[0]

@@ -5,15 +5,16 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::S_OK;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_LOOPBACK, AudioSessionStateActive, IAudioCaptureClient, IAudioClient,
-    IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2, IMMDeviceEnumerator,
-    MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eConsole, eRender,
+    IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eConsole,
+    eMultimedia, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -96,6 +97,8 @@ impl<T> Drop for CoTaskMemGuard<T> {
 enum SampleEncoding {
     Float32,
     Int16,
+    Int24Packed,
+    Int32,
     Unsupported,
 }
 
@@ -225,9 +228,9 @@ fn run_capture_session(
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
             .map_err(|e| format!("CoCreateInstance(MMDeviceEnumerator): {e}"))?;
 
-    // SAFETY: `enumerator` is a valid COM interface pointer.
-    let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
-        .map_err(|e| format!("GetDefaultAudioEndpoint: {e}"))?;
+    // Prefer `eMultimedia` (music/video/browser apps) and fall back to `eConsole`.
+    let device = get_default_render_device(&enumerator)?;
+    let active_device_id = read_device_id(&device);
 
     // SAFETY: `device` is a valid `IMMDevice` interface pointer.
     let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
@@ -274,6 +277,7 @@ fn run_capture_session(
     let mut scratch_lr: Vec<f32> = Vec::with_capacity(4096);
     let mut was_silent = true;
     let mut stream_paused = false;
+    let mut last_device_check = Instant::now();
 
     while !stop.load(Ordering::Acquire) {
         if paused.load(Ordering::Acquire) {
@@ -294,6 +298,20 @@ fn run_capture_session(
             // SAFETY: Resumes loopback capture after wallpaper unpauses.
             if let Err(e) = unsafe { audio_client.Start() } {
                 return Err(format!("IAudioClient::Start(resume): {e}"));
+            }
+        }
+        // Detect Windows default playback device changes (e.g. speakers -> headphones / USB DAC)
+        // even when Windows keeps the previous render endpoint alive and silent without raising
+        // `AUDCLNT_E_DEVICE_INVALIDATED`.
+        if last_device_check.elapsed() >= Duration::from_millis(1500) {
+            last_device_check = Instant::now();
+            if let Ok(cur_dev) = get_default_render_device(&enumerator) {
+                let cur_id = read_device_id(&cur_dev);
+                if cur_id.is_some() && cur_id != active_device_id {
+                    // SAFETY: Stop the old loopback client before reconnecting to the new default device.
+                    let _ = unsafe { audio_client.Stop() };
+                    return Err("default audio endpoint changed".to_string());
+                }
             }
         }
         let mut received_audio = false;
@@ -378,6 +396,29 @@ fn run_capture_session(
     Ok(())
 }
 
+fn get_default_render_device(enumerator: &IMMDeviceEnumerator) -> Result<IMMDevice, String> {
+    // SAFETY: `enumerator` is a valid COM interface pointer on this MTA thread.
+    unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) }
+        .or_else(|_| {
+            // SAFETY: Fallback to `eConsole` when no distinct `eMultimedia` endpoint exists.
+            unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
+        })
+        .map_err(|e| format!("GetDefaultAudioEndpoint: {e}"))
+}
+
+fn read_device_id(device: &IMMDevice) -> Option<String> {
+    // SAFETY: `device` is a valid `IMMDevice` pointer; `GetId` allocates a `CoTaskMem` UTF-16 string.
+    let pwstr = unsafe { device.GetId() }.ok()?;
+    let guard = CoTaskMemGuard::new(pwstr.0);
+    if pwstr.is_null() {
+        return None;
+    }
+    // SAFETY: `pwstr` is a valid null-terminated UTF-16 string until `guard` drops.
+    let s = unsafe { pwstr.to_string() }.ok();
+    drop(guard);
+    s
+}
+
 /// Inspects a COM `WAVEFORMATEX*` (and optional `WAVEFORMATEXTENSIBLE` subformat GUID).
 ///
 /// # Safety
@@ -392,6 +433,8 @@ unsafe fn inspect_wave_format(ptr: *const WAVEFORMATEX) -> (usize, u32, u16, Sam
     let encoding = match base.wFormatTag {
         WAVE_FORMAT_IEEE_FLOAT_TAG if bits == 32 => SampleEncoding::Float32,
         WAVE_FORMAT_PCM_TAG if bits == 16 => SampleEncoding::Int16,
+        WAVE_FORMAT_PCM_TAG if bits == 24 => SampleEncoding::Int24Packed,
+        WAVE_FORMAT_PCM_TAG if bits == 32 => SampleEncoding::Int32,
         WAVE_FORMAT_EXTENSIBLE_TAG if base.cbSize >= 22 => {
             // SAFETY: `wFormatTag == WAVE_FORMAT_EXTENSIBLE` and `cbSize >= 22` guarantees
             // a full `WAVEFORMATEXTENSIBLE` struct is readable at `ptr`.
@@ -401,6 +444,10 @@ unsafe fn inspect_wave_format(ptr: *const WAVEFORMATEX) -> (usize, u32, u16, Sam
                 SampleEncoding::Float32
             } else if sub == SUBTYPE_PCM && bits == 16 {
                 SampleEncoding::Int16
+            } else if sub == SUBTYPE_PCM && bits == 24 {
+                SampleEncoding::Int24Packed
+            } else if sub == SUBTYPE_PCM && bits == 32 {
+                SampleEncoding::Int32
             } else {
                 SampleEncoding::Unsupported
             }
@@ -460,6 +507,56 @@ unsafe fn decode_to_stereo_f32(
                 let l = f32::from(i16::from_le_bytes([bytes[base], bytes[base + 1]])) * INV_I16;
                 let r = if channels >= 2 {
                     f32::from(i16::from_le_bytes([bytes[base + 2], bytes[base + 3]])) * INV_I16
+                } else {
+                    l
+                };
+                out_lr.push(l);
+                out_lr.push(r);
+            }
+        }
+        SampleEncoding::Int24Packed => {
+            let total_bytes = frames * channels * 3;
+            // SAFETY: Caller guarantees `data_ptr` has `total_bytes` valid readable bytes.
+            let bytes = unsafe { std::slice::from_raw_parts(data_ptr, total_bytes) };
+            const INV_I24: f32 = 1.0 / 8_388_608.0;
+            let decode_i24 = |off: usize| -> f32 {
+                let raw = i32::from_le_bytes([0, bytes[off], bytes[off + 1], bytes[off + 2]]) >> 8;
+                (raw as f32) * INV_I24
+            };
+            for f in 0..frames {
+                let base = f * channels * 3;
+                let l = decode_i24(base);
+                let r = if channels >= 2 {
+                    decode_i24(base + 3)
+                } else {
+                    l
+                };
+                out_lr.push(l);
+                out_lr.push(r);
+            }
+        }
+        SampleEncoding::Int32 => {
+            let total_bytes = frames * channels * 4;
+            // SAFETY: Caller guarantees `data_ptr` has `total_bytes` valid readable bytes.
+            let bytes = unsafe { std::slice::from_raw_parts(data_ptr, total_bytes) };
+            const INV_I32: f32 = 1.0 / 2_147_483_648.0;
+            for f in 0..frames {
+                let base = f * channels * 4;
+                let l = (i32::from_le_bytes([
+                    bytes[base],
+                    bytes[base + 1],
+                    bytes[base + 2],
+                    bytes[base + 3],
+                ]) as f32)
+                    * INV_I32;
+                let r = if channels >= 2 {
+                    (i32::from_le_bytes([
+                        bytes[base + 4],
+                        bytes[base + 5],
+                        bytes[base + 6],
+                        bytes[base + 7],
+                    ]) as f32)
+                        * INV_I32
                 } else {
                     l
                 };
@@ -625,5 +722,32 @@ mod tests {
         thread::sleep(Duration::from_millis(60));
         let _ = mon.is_other_app_playing();
         mon.stop();
+    }
+
+    #[test]
+    fn decodes_24bit_and_32bit_pcm_loopback_buffers_to_stereo_f32() {
+        // 1 frame stereo 24-bit packed PCM: L = +0x400000 (+0.5), R = -0x400000 (-0.5).
+        let pcm24: [u8; 6] = [0x00, 0x00, 0x40, 0x00, 0x00, 0xC0];
+        let mut out = Vec::new();
+        // SAFETY: `pcm24` contains exactly 1 frame * 2 channels * 3 bytes = 6 valid bytes.
+        unsafe {
+            decode_to_stereo_f32(pcm24.as_ptr(), 1, 2, SampleEncoding::Int24Packed, &mut out);
+        }
+        assert_eq!(out.len(), 2);
+        assert!((out[0] - 0.5).abs() < 1e-4, "L={}", out[0]);
+        assert!((out[1] + 0.5).abs() < 1e-4, "R={}", out[1]);
+
+        // 1 frame stereo 32-bit PCM: L = +0x4000_0000 (+0.5), R = -0x4000_0000 (-0.5).
+        let mut pcm32 = Vec::new();
+        pcm32.extend_from_slice(&(0x4000_0000_i32).to_le_bytes());
+        pcm32.extend_from_slice(&(-0x4000_0000_i32).to_le_bytes());
+        out.clear();
+        // SAFETY: `pcm32` contains exactly 1 frame * 2 channels * 4 bytes = 8 valid bytes.
+        unsafe {
+            decode_to_stereo_f32(pcm32.as_ptr(), 1, 2, SampleEncoding::Int32, &mut out);
+        }
+        assert_eq!(out.len(), 2);
+        assert!((out[0] - 0.5).abs() < 1e-4, "L={}", out[0]);
+        assert!((out[1] + 0.5).abs() < 1e-4, "R={}", out[1]);
     }
 }
