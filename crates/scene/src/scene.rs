@@ -600,6 +600,9 @@ pub struct SceneObject {
     /// Optional particle instance overrides.
     #[serde(default)]
     pub instanceoverride: Option<Value>,
+    /// Optional per-object material instance overrides (`textures`, `combos`, `constantshadervalues`, `usertextures`).
+    #[serde(default)]
+    pub instance: Option<Value>,
     /// Optional animation layers (puppet rigs).
     #[serde(default, deserialize_with = "crate::flex::vec_or_null")]
     pub animationlayers: Vec<Value>,

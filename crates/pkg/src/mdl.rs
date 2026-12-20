@@ -168,6 +168,9 @@ pub struct MdlAnimation {
     pub bone_tracks: Vec<Vec<MdlBoneKeyframe>>,
     /// Auxiliary per-frame scalar tracks (e.g. texture channelmap blend weights).
     pub extra_tracks: Vec<Vec<f32>>,
+    /// Optional per-bone alpha/visibility keyframe tracks (`MDLA0006` `has_alpha != 0`),
+    /// indexed by bone index (`1.0` = fully opaque, `0.0` = hidden).
+    pub bone_alpha_tracks: Vec<Vec<f32>>,
 }
 
 /// Parsed Wallpaper Engine `.mdl` file (`MDLV` + optional `MDLS` + optional `MDLA`).
@@ -660,8 +663,85 @@ fn parse_mdla_section(r: &mut BinReader<'_>) -> Result<Vec<MdlAnimation>> {
             extra_tracks.push(vals);
         }
 
-        // `MDLA0005` stores a 30-byte trailer at the end of every animation clip.
-        if mdla_version >= 5 && section_end >= r.position() + 30 {
+        let mut bone_alpha_tracks = Vec::new();
+        if mdla_version >= 6 {
+            // `MDLA0006` clip tail:
+            // 1. `has_alpha: u8` -> if non-zero, `bone_track_count` scalar f32 tracks `(unk, len, bytes)`
+            // 2. `has_morph: u8` -> if non-zero, `morph_count: u32` + morph tracks `(hash, unk, len, bytes)`
+            // 3. 24-byte reserved header + `has_extra_bone_block: u8` -> optional `bone_track_count` scalar tracks
+            // 4. 4 trailing bytes.
+            if section_end > r.position() {
+                let has_alpha = r.read_u8("MDLA0006 has_alpha")?;
+                if has_alpha != 0 {
+                    bone_alpha_tracks.reserve(bone_track_count as usize);
+                    for _ in 0..bone_track_count {
+                        let _aunk = r.read_u32("MDLA0006 bone_alpha unk")?;
+                        let byte_len = r.read_u32("MDLA0006 bone_alpha byte_len")? as usize;
+                        if byte_len > MAX_TRACK_BYTES || !byte_len.is_multiple_of(4) {
+                            return Err(PkgError::OutOfBounds {
+                                context: format!(
+                                    "MDLA0006 anim `{name}` bone_alpha byte_len {byte_len} invalid"
+                                ),
+                            });
+                        }
+                        let raw = r.read_exact(byte_len, "MDLA0006 bone_alpha values")?;
+                        let mut vals = Vec::with_capacity(byte_len / 4);
+                        for chunk in raw.as_chunks::<4>().0 {
+                            vals.push(f32::from_le_bytes(*chunk));
+                        }
+                        bone_alpha_tracks.push(vals);
+                    }
+                }
+            }
+            if section_end > r.position() {
+                let has_morph = r.read_u8("MDLA0006 has_morph")?;
+                if has_morph != 0 {
+                    let morph_count = r.read_u32("MDLA0006 morph_count")?;
+                    if morph_count > MAX_BONES {
+                        return Err(PkgError::OutOfBounds {
+                            context: format!(
+                                "MDLA0006 anim `{name}` morph_count {morph_count} exceeds cap"
+                            ),
+                        });
+                    }
+                    for _ in 0..morph_count {
+                        let _hash = r.read_u32("MDLA0006 morph hash")?;
+                        let _munk = r.read_u32("MDLA0006 morph unk")?;
+                        let byte_len = r.read_u32("MDLA0006 morph byte_len")? as usize;
+                        if byte_len > MAX_TRACK_BYTES {
+                            return Err(PkgError::OutOfBounds {
+                                context: format!(
+                                    "MDLA0006 anim `{name}` morph byte_len {byte_len} exceeds cap"
+                                ),
+                            });
+                        }
+                        let _raw = r.read_exact(byte_len, "MDLA0006 morph values")?;
+                    }
+                }
+            }
+            if section_end >= r.position() + 25 {
+                let _reserved = r.read_exact(24, "MDLA0006 clip reserved")?;
+                let has_extra_bone_block = r.read_u8("MDLA0006 has_extra_bone_block")?;
+                if has_extra_bone_block != 0 {
+                    for _ in 0..bone_track_count {
+                        let _xunk = r.read_u32("MDLA0006 extra_bone unk")?;
+                        let byte_len = r.read_u32("MDLA0006 extra_bone byte_len")? as usize;
+                        if byte_len > MAX_TRACK_BYTES {
+                            return Err(PkgError::OutOfBounds {
+                                context: format!(
+                                    "MDLA0006 anim `{name}` extra_bone byte_len {byte_len} exceeds cap"
+                                ),
+                            });
+                        }
+                        let _raw = r.read_exact(byte_len, "MDLA0006 extra_bone values")?;
+                    }
+                }
+            }
+            if section_end >= r.position() + 4 {
+                let _tail = r.read_u32("MDLA0006 clip tail")?;
+            }
+        } else if mdla_version == 5 && section_end >= r.position() + 30 {
+            // `MDLA0005` stores a 30-byte trailer at the end of every animation clip.
             let _clip_trailer = r.read_exact(30, "MDLA0005 clip trailer")?;
         }
 
@@ -673,6 +753,7 @@ fn parse_mdla_section(r: &mut BinReader<'_>) -> Result<Vec<MdlAnimation>> {
             frame_count,
             bone_tracks,
             extra_tracks,
+            bone_alpha_tracks,
         });
     }
 
@@ -1122,5 +1203,98 @@ mod tests {
         assert_eq!(skel.bones.len(), 1);
         assert_eq!(skel.bones[0].name, "root");
         assert!((skel.bones[0].bind_local_matrix[12] - 12.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_mdla0006_with_bone_alpha_morph_and_extra_tracks() {
+        let mut out = build_synthetic_puppet_mdl(
+            "materials/test.json",
+            &[MdlVertex {
+                position: [0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+                tex_coord: [0.0, 0.0],
+                tex_coord_extra: [0.0, 0.0],
+                blend_indices: [0; 4],
+                blend_weights: [1.0, 0.0, 0.0, 0.0],
+            }],
+            &[0, 0, 0],
+            &[(
+                -1,
+                translation_mat4(0.0, 0.0, 0.0),
+                translation_mat4(0.0, 0.0, 0.0),
+            )],
+            &[],
+        );
+        // Remove trailing NUL from `build_synthetic_puppet_mdl` (no MDLA) and append an MDLA0006 section.
+        out.pop();
+        out.extend_from_slice(b"MDLA0006\0");
+        let end_patch = out.len();
+        out.extend_from_slice(&0u32.to_le_bytes()); // section_end_offset placeholder
+        out.extend_from_slice(&2u32.to_le_bytes()); // 2 clips
+
+        for (clip_id, name, has_morph, has_extra, alpha_v1) in [
+            (1678u32, "h", 1u8, 1u8, 0.7f32),
+            (2078u32, "act", 0u8, 0u8, 0.25f32),
+        ] {
+            out.extend_from_slice(&clip_id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // unk0
+            out.extend_from_slice(name.as_bytes());
+            out.push(0);
+            out.extend_from_slice(b"loop\0");
+            out.extend_from_slice(&30.0f32.to_le_bytes());
+            out.extend_from_slice(&1u32.to_le_bytes()); // frame_count = 1 (2 samples)
+            out.extend_from_slice(&0u32.to_le_bytes()); // unk1
+            out.extend_from_slice(&1u32.to_le_bytes()); // bone_track_count = 1
+            // bone track 0: 2 keyframes * 36 bytes = 72 bytes
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&72u32.to_le_bytes());
+            for kf in [
+                [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                [5.0, 0.0, 0.0, 0.0, 0.0, 0.2, 1.0, 1.0, 1.0],
+            ] {
+                for f in kf {
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
+            }
+            out.extend_from_slice(&0u32.to_le_bytes()); // extra_track_count = 0
+            // has_alpha = 1
+            out.push(1);
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&8u32.to_le_bytes());
+            out.extend_from_slice(&1.0f32.to_le_bytes());
+            out.extend_from_slice(&alpha_v1.to_le_bytes());
+            // has_morph
+            out.push(has_morph);
+            if has_morph != 0 {
+                out.extend_from_slice(&1u32.to_le_bytes()); // morph_count = 1
+                out.extend_from_slice(&0x1234_5678u32.to_le_bytes()); // hash
+                out.extend_from_slice(&0u32.to_le_bytes()); // unk
+                out.extend_from_slice(&8u32.to_le_bytes()); // len
+                out.extend_from_slice(&[0u8; 8]);
+            }
+            // 24 reserved bytes + has_extra_bone_block
+            out.extend_from_slice(&[0u8; 24]);
+            out.push(has_extra);
+            if has_extra != 0 {
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&8u32.to_le_bytes());
+                out.extend_from_slice(&[0u8; 8]);
+            }
+            // 4 trailing bytes
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+
+        let sec_end = out.len() as u32;
+        out[end_patch..end_patch + 4].copy_from_slice(&sec_end.to_le_bytes());
+        out.push(0);
+
+        let parsed = MdlFile::from_bytes(&out).expect("parse MDLA0006 clips");
+        assert_eq!(parsed.animations.len(), 2);
+        assert_eq!(parsed.animations[0].id, 1678);
+        assert_eq!(parsed.animations[0].bone_alpha_tracks.len(), 1);
+        assert!((parsed.animations[0].bone_alpha_tracks[0][1] - 0.7).abs() < 1e-6);
+        assert_eq!(parsed.animations[1].id, 2078);
+        assert!((parsed.animations[1].bone_alpha_tracks[0][1] - 0.25).abs() < 1e-6);
     }
 }

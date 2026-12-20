@@ -1049,8 +1049,10 @@ fn camera_object_look_at(origin: [f32; 3], angles: [f32; 3]) -> ([f32; 3], [f32;
 enum PassGeometry {
     /// Skinned or static `.mdl` puppet triangle mesh (`puppet_vb` + `puppet_ib`).
     PuppetMesh,
-    /// Layer's aligned quad (with `local_ortho` for offscreen or world `vp * model` for SceneOutput).
+    /// Layer's aligned quad with `primary_tex.uv_scale` baked into UVs (for direct base texture sampling).
     LayerQuad,
+    /// Layer's aligned quad with unpadded `[0..1]` UVs (for effect passes sampling offscreen RTs).
+    LayerQuadUnpadded,
     /// Local passthrough compose capture (`layer.vertex_buffer` with `world_mvp` sampling `scene_rt` into `ping_a`).
     LocalComposeCapture,
     /// Fullscreen clip-space NDC quad (`[-1..+1, -1..+1, 0]`).
@@ -1374,6 +1376,11 @@ struct PreparedLayer {
     /// If `Some((rt, color))`, clear `rt` to `color` before executing this non-fullscreen compose layer's passes.
     clear_rt_before_passes: Option<(Arc<GpuTexture>, wgpu::Color)>,
     vertex_buffer: wgpu::Buffer,
+    /// Optional unpadded `[0..1]` UV quad matching `vertex_buffer`'s pixel bounds (allocated only
+    /// when `primary_tex.uv_scale != [1.0, 1.0]` so downstream effect passes never re-apply padding).
+    unpadded_vertex_buffer: Option<wgpu::Buffer>,
+    /// Full un-downscaled layer RT resolution `[rt_w, rt_h]` for `g_TexelSize` on downscaled FBO passes.
+    rt_size: [f32; 2],
     /// Optional `.mdl` puppet mesh vertex/index buffers and skeletal rig evaluator (Stage S5).
     puppet_vb: Option<wgpu::Buffer>,
     puppet_ib: Option<wgpu::Buffer>,
@@ -2809,6 +2816,8 @@ impl SceneRenderer {
                                     capture_scene_into: None,
                                     clear_rt_before_passes: None,
                                     vertex_buffer,
+                                    unpadded_vertex_buffer: None,
+                                    rt_size: [rt_w as f32, rt_h as f32],
                                     puppet_vb: None,
                                     puppet_ib: None,
                                     puppet_index_count: 0,
@@ -3043,8 +3052,33 @@ impl SceneRenderer {
                 continue;
             }
 
-            // Load base material textures (detecting animated `TEXS` spritesheets on slot 0).
+            // Apply per-object `instance` material overrides (`textures`, `combos`, `constantshadervalues`),
+            // e.g. Workshop `solid_instance_model` layers that swap `util/white` for a custom icon `.tex`.
             let mut mat_pass = mat_pass;
+            if let Some(inst) = obj.instance.as_ref().and_then(Value::as_object) {
+                if let Some(tex_arr) = inst.get("textures").and_then(Value::as_array) {
+                    if mat_pass.textures.len() < tex_arr.len() {
+                        mat_pass.textures.resize(tex_arr.len(), None);
+                    }
+                    for (slot_idx, tv) in tex_arr.iter().enumerate() {
+                        if let Some(s) = tv.as_str()
+                            && !s.is_empty()
+                        {
+                            mat_pass.textures[slot_idx] = Some(s.to_string());
+                        }
+                    }
+                }
+                if let Some(combos_obj) = inst.get("combos").and_then(Value::as_object) {
+                    for (k, v) in combos_obj {
+                        mat_pass.combos.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Some(csv_obj) = inst.get("constantshadervalues").and_then(Value::as_object) {
+                    for (k, v) in csv_obj {
+                        mat_pass.constantshadervalues.insert(k.clone(), v.clone());
+                    }
+                }
+            }
             let mut base_textures: Vec<Arc<GpuTexture>> = Vec::new();
             let mut spritesheet_anim: Option<SpriteSheetAnim> = None;
             let mut spritesheet_pages: Vec<Arc<GpuTexture>> = Vec::new();
@@ -3188,6 +3222,21 @@ impl SceneRenderer {
             });
             gpu.queue()
                 .write_buffer(&vertex_buffer, 0, SceneVertex::slice_as_bytes(&quad_verts));
+            let unpadded_vertex_buffer =
+                if (quad_uv_scale[0] - 1.0).abs() > 1e-4 || (quad_uv_scale[1] - 1.0).abs() > 1e-4 {
+                    let uverts = build_quad_from_bounds(x0, x1, y0, y1, [1.0, 1.0]);
+                    let uvb = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(&format!("layer-vb-unpadded-{}", obj.name)),
+                        size: (uverts.len() * size_of::<SceneVertex>()) as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    gpu.queue()
+                        .write_buffer(&uvb, 0, SceneVertex::slice_as_bytes(&uverts));
+                    Some(uvb)
+                } else {
+                    None
+                };
 
             // Load optional `.mdl` puppet mesh & skeletal rig (Stage S5).
             let loaded_puppet = if !is_compose
@@ -3241,10 +3290,14 @@ impl SceneRenderer {
                     |rt| rt.texture_size,
                 )
             } else {
+                // Multi-part puppet sprite atlases pack small facial/hand regions inside a large
+                // texture sheet; preserve up to `MAX_RT_DIM` detail instead of downscaling to a
+                // smaller preview viewport before skinning.
+                let eff_cap = if has_puppet { MAX_RT_DIM } else { rt_max_dim };
                 cap_rt_dimensions_to(
                     quad_size[0].round().max(1.0) as u32,
                     quad_size[1].round().max(1.0) as u32,
-                    rt_max_dim,
+                    eff_cap,
                 )
             };
 
@@ -3601,6 +3654,11 @@ impl SceneRenderer {
                     puppet_mat
                         .combos
                         .insert("BONECOUNT".to_string(), Value::from(r.bone_count() as u64));
+                    if r.has_bone_alpha() {
+                        puppet_mat
+                            .combos
+                            .insert("SKINNING_ALPHA".to_string(), Value::from(1));
+                    }
                 }
 
                 let base_unskinned_tex = Arc::clone(&base_textures[0]);
@@ -3885,6 +3943,9 @@ impl SceneRenderer {
                 .map_or(initial_visible, |s| s.current.get());
             let timelines =
                 LayerTimelines::from_object(obj, init_vis, origin, scale, angles, color, alpha);
+            if let (Some(ss), Some(se)) = (&spritesheet_anim, script_engine.as_mut()) {
+                se.set_layer_texture_animation(&obj.name, ss.frames.len(), ss.total_duration);
+            }
 
             node_doc_indices.push(doc_layer_idx);
             nodes.push(SceneNode::Image(Box::new(PreparedLayer {
@@ -3906,6 +3967,8 @@ impl SceneRenderer {
                 capture_scene_into,
                 clear_rt_before_passes,
                 vertex_buffer,
+                unpadded_vertex_buffer,
+                rt_size: [rt_w as f32, rt_h as f32],
                 puppet_vb,
                 puppet_ib,
                 puppet_index_count,
@@ -4713,9 +4776,6 @@ impl SceneRenderer {
         time_sec: f32,
         cursor_norm: Option<(f32, f32)>,
     ) {
-        for (tex, player) in &self.video_textures {
-            player.advance_and_upload(gpu.queue(), &tex.texture, time_sec);
-        }
         self.step_layer_timelines(time_sec);
 
         let (scene_view, scene_w, scene_h) = if let Some(rt) = &self.scene_rt {
@@ -5162,6 +5222,10 @@ impl SceneRenderer {
                         time_sec,
                         frametime,
                         viewport: [ref_rt.texture_size.0 as f32, ref_rt.texture_size.1 as f32],
+                        texel_viewport: [
+                            ref_rt.texture_size.0 as f32,
+                            ref_rt.texture_size.1 as f32,
+                        ],
                         pointer: cur_ptr,
                         pointer_last: prev_ptr,
                         pointer_state: ptr_state,
@@ -5182,6 +5246,7 @@ impl SceneRenderer {
                         shadow_atlas_info,
                         ssao_texel,
                         bones_std140: None,
+                        bone_alphas: None,
                         blend_weights: &[],
                         audio: &audio_snap_ref,
                     };
@@ -5261,6 +5326,14 @@ impl SceneRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("scene-render-encoder"),
             });
+
+        // Wake all video texture workers first so multiple streams seek/decode in parallel, then upload.
+        for (_, player) in &self.video_textures {
+            player.request_time(time_sec);
+        }
+        for (tex, player) in &self.video_textures {
+            player.upload_ready(gpu, &mut encoder, tex);
+        }
 
         // Advance SceneScript engine once per frame if this scene has active scripts.
         let audio_snap = *self.audio_spectrum.borrow();
@@ -5433,6 +5506,14 @@ impl SceneRenderer {
                                 rpass.set_vertex_buffer(0, layer.vertex_buffer.slice(..));
                                 rpass.draw(0..6, 0..1);
                             }
+                            PassGeometry::LayerQuadUnpadded => {
+                                let vb = layer
+                                    .unpadded_vertex_buffer
+                                    .as_ref()
+                                    .unwrap_or(&layer.vertex_buffer);
+                                rpass.set_vertex_buffer(0, vb.slice(..));
+                                rpass.draw(0..6, 0..1);
+                            }
                             PassGeometry::NdcQuad => {
                                 rpass.set_vertex_buffer(0, self.ndc_quad_vb.slice(..));
                                 rpass.draw(0..6, 0..1);
@@ -5534,6 +5615,7 @@ impl SceneRenderer {
                         time_sec,
                         frametime,
                         viewport: [vw, vh],
+                        texel_viewport: [vw, vh],
                         pointer: cur_ptr,
                         pointer_last: prev_ptr,
                         pointer_state: ptr_state,
@@ -5554,6 +5636,7 @@ impl SceneRenderer {
                         shadow_atlas_info,
                         ssao_texel,
                         bones_std140: None,
+                        bone_alphas: None,
                         blend_weights: &[],
                         audio: &audio_snap,
                     };
@@ -5791,6 +5874,7 @@ impl SceneRenderer {
                                 time_sec,
                                 frametime,
                                 viewport: [vw, vh],
+                                texel_viewport: [vw, vh],
                                 pointer: cur_ptr,
                                 pointer_last: prev_ptr,
                                 pointer_state: ptr_state,
@@ -5811,6 +5895,7 @@ impl SceneRenderer {
                                 shadow_atlas_info,
                                 ssao_texel,
                                 bones_std140: bones_slice,
+                                bone_alphas: None,
                                 blend_weights: &[],
                                 audio: &audio_snap,
                             };
@@ -6030,7 +6115,7 @@ impl SceneRenderer {
                     ss.evaluate(time_sec)
                 });
 
-            let mut run_passes = |bones_slice: Option<&[u8]>| {
+            let mut run_passes = |bones_slice: Option<&[u8]>, bone_alphas_slice: Option<&[f32]>| {
                 for (pass_idx, cpass) in layer.passes.iter().enumerate() {
                     if let Some((src, dst)) = &cpass.pre_copy
                         && src.texture_size == dst.texture_size
@@ -6083,7 +6168,9 @@ impl SceneRenderer {
                     let (pass_mvp, pass_viewport) = match (&cpass.target, cpass.geometry) {
                         (
                             PassTarget::Offscreen(rt),
-                            PassGeometry::LayerQuad | PassGeometry::PuppetMesh,
+                            PassGeometry::LayerQuad
+                            | PassGeometry::LayerQuadUnpadded
+                            | PassGeometry::PuppetMesh,
                         ) => (
                             layer.local_ortho,
                             [rt.texture_size.0 as f32, rt.texture_size.1 as f32],
@@ -6099,6 +6186,7 @@ impl SceneRenderer {
                         (
                             PassTarget::SceneOutput,
                             PassGeometry::LayerQuad
+                            | PassGeometry::LayerQuadUnpadded
                             | PassGeometry::LocalComposeCapture
                             | PassGeometry::PuppetMesh,
                         ) => (
@@ -6117,12 +6205,28 @@ impl SceneRenderer {
                         (
                             PassTarget::FinalSwapchain,
                             PassGeometry::LayerQuad
+                            | PassGeometry::LayerQuadUnpadded
                             | PassGeometry::LocalComposeCapture
                             | PassGeometry::PuppetMesh,
                         ) => (layer.local_ortho, [final_vw, final_vh]),
                         (PassTarget::FinalSwapchain, PassGeometry::NdcQuad) => {
                             (Mat4::identity(), [final_vw, final_vh])
                         }
+                    };
+
+                    // In Wallpaper Engine, `g_TexelSize` always equals `1 / full_layer_or_scene_size`
+                    // (never `1 / downscaled_fbo_size`; e.g. built-in `blur_h_bloom` and Workshop
+                    // `bokeh_blur` explicitly scale offsets relative to full resolution).
+                    let pass_texel_viewport = match &cpass.target {
+                        PassTarget::Offscreen(_) => {
+                            if layer.fullscreen {
+                                [vw, vh]
+                            } else {
+                                layer.rt_size
+                            }
+                        }
+                        PassTarget::SceneOutput => [vw, vh],
+                        PassTarget::FinalSwapchain => [final_vw, final_vh],
                     };
 
                     let effect_tex_proj = layer
@@ -6146,6 +6250,7 @@ impl SceneRenderer {
                         time_sec,
                         frametime,
                         viewport: pass_viewport,
+                        texel_viewport: pass_texel_viewport,
                         pointer: cur_ptr,
                         pointer_last: prev_ptr,
                         pointer_state: ptr_state,
@@ -6170,6 +6275,7 @@ impl SceneRenderer {
                         shadow_atlas_info,
                         ssao_texel,
                         bones_std140: bones_slice,
+                        bone_alphas: bone_alphas_slice,
                         blend_weights: &[],
                         audio: &audio_snap,
                     };
@@ -6256,6 +6362,14 @@ impl SceneRenderer {
                                     rpass.set_vertex_buffer(0, layer.vertex_buffer.slice(..));
                                     rpass.draw(0..6, 0..1);
                                 }
+                                PassGeometry::LayerQuadUnpadded => {
+                                    let vb = layer
+                                        .unpadded_vertex_buffer
+                                        .as_ref()
+                                        .unwrap_or(&layer.vertex_buffer);
+                                    rpass.set_vertex_buffer(0, vb.slice(..));
+                                    rpass.draw(0..6, 0..1);
+                                }
                                 PassGeometry::NdcQuad => {
                                     rpass.set_vertex_buffer(0, self.ndc_quad_vb.slice(..));
                                     rpass.draw(0..6, 0..1);
@@ -6318,6 +6432,14 @@ impl SceneRenderer {
                                     rpass.set_vertex_buffer(0, layer.vertex_buffer.slice(..));
                                     rpass.draw(0..6, 0..1);
                                 }
+                                PassGeometry::LayerQuadUnpadded => {
+                                    let vb = layer
+                                        .unpadded_vertex_buffer
+                                        .as_ref()
+                                        .unwrap_or(&layer.vertex_buffer);
+                                    rpass.set_vertex_buffer(0, vb.slice(..));
+                                    rpass.draw(0..6, 0..1);
+                                }
                                 PassGeometry::NdcQuad => {
                                     rpass.set_vertex_buffer(0, self.ndc_quad_vb.slice(..));
                                     rpass.draw(0..6, 0..1);
@@ -6358,6 +6480,7 @@ impl SceneRenderer {
                                             time_sec,
                                             frametime,
                                             viewport: cm_vp,
+                                            texel_viewport: cm_vp,
                                             pointer: cur_ptr,
                                             pointer_last: prev_ptr,
                                             pointer_state: ptr_state,
@@ -6378,6 +6501,7 @@ impl SceneRenderer {
                                             shadow_atlas_info,
                                             ssao_texel,
                                             bones_std140: None,
+                                            bone_alphas: None,
                                             blend_weights: &blend_weights_buf,
                                             audio: &audio_snap,
                                         };
@@ -6447,11 +6571,21 @@ impl SceneRenderer {
             };
 
             if let Some(rig) = &layer.puppet_rig {
+                let mut bone_alphas_buf = Vec::new();
+                if rig.has_bone_alpha() {
+                    rig.evaluate_bone_alphas(
+                        time_sec,
+                        &puppet_blend_overrides,
+                        &mut bone_alphas_buf,
+                    );
+                }
+                let alphas_opt =
+                    (!bone_alphas_buf.is_empty()).then_some(bone_alphas_buf.as_slice());
                 rig.evaluate_bones_std140_into(time_sec, &puppet_blend_overrides, |bones| {
-                    run_passes(Some(bones));
+                    run_passes(Some(bones), alphas_opt);
                 });
             } else {
-                run_passes(None);
+                run_passes(None, None);
             }
         }
 
@@ -8228,8 +8362,13 @@ fn build_layer_effect_passes(
 
             let geometry = if pass_spec.target.is_some() || !vert_uses_mvp_in_main(&vert_src) {
                 PassGeometry::NdcQuad
-            } else {
+            } else if eff_idx == 0 && pass_idx == 0 && used_direct_input && !is_compose {
                 PassGeometry::LayerQuad
+            } else {
+                // Any effect pass reading from an offscreen RT (`ping_a`/`ping_b`/`scene_rt`) must
+                // use unpadded `[0..1]` UVs so non-power-of-two `.tex` padding (`uv_scale`) is
+                // never compounded across multi-pass effect chains.
+                PassGeometry::LayerQuadUnpadded
             };
 
             let pass_depth = if matches!(pass_target, PassTarget::SceneOutput) {
@@ -9797,16 +9936,13 @@ fn try_load_or_cache_texture(
         }
     };
     if let Some(mp4_bytes) = tf.video_mp4_bytes() {
-        match VideoTexturePlayer::from_mp4_bytes(mp4_bytes) {
-            Ok((player, first_rgba)) => {
-                let gpu_tex = GpuTexture::from_rgba_pixels(
-                    gpu,
-                    player.width(),
-                    player.height(),
-                    &first_rgba,
-                    tf.header.flags_raw,
-                    &resolved_path,
-                );
+        match VideoTexturePlayer::from_mp4_bytes(
+            gpu,
+            mp4_bytes,
+            tf.header.flags_raw,
+            &resolved_path,
+        ) {
+            Ok((player, gpu_tex)) => {
                 stats.uncompressed_textures += 1;
                 let arc = Arc::new(gpu_tex);
                 tex_cache.insert(tex_ref.to_string(), Arc::clone(&arc));
@@ -9933,6 +10069,7 @@ struct UniformEvalContext<'a> {
     time_sec: f32,
     frametime: f32,
     viewport: [f32; 2],
+    texel_viewport: [f32; 2],
     pointer: [f32; 2],
     pointer_last: [f32; 2],
     pointer_state: [f32; 4],
@@ -9953,6 +10090,7 @@ struct UniformEvalContext<'a> {
     shadow_atlas_info: [f32; 4],
     ssao_texel: [f32; 4],
     bones_std140: Option<&'a [u8]>,
+    bone_alphas: Option<&'a [f32]>,
     blend_weights: &'a [f32],
     audio: &'a AudioSpectrumSnapshot,
 }
@@ -10064,10 +10202,14 @@ fn pack_uniform_buffer_into(
                 }
             }
             "g_BonesAlpha" => {
-                // Default all bone skinning alpha entries to 1.0 (std140 float[] stride = 16 bytes).
+                // Per-bone skinning alpha (`std140` `float[]` stride = 16 bytes), defaulting to 1.0.
                 let count = (u.size as usize) / 16;
                 for i in 0..count {
-                    write_f32s(buf, off + i * 16, &[1.0]);
+                    let a = ctx
+                        .bone_alphas
+                        .and_then(|arr| arr.get(i).copied())
+                        .unwrap_or(1.0);
+                    write_f32s(buf, off + i * 16, &[a]);
                 }
             }
             "g_AudioSpectrum16Left" => {
@@ -10131,8 +10273,8 @@ fn pack_uniform_buffer_into(
                 buf,
                 off,
                 &[
-                    1.0 / ctx.viewport[0].max(1.0),
-                    1.0 / ctx.viewport[1].max(1.0),
+                    1.0 / ctx.texel_viewport[0].max(1.0),
+                    1.0 / ctx.texel_viewport[1].max(1.0),
                 ],
             ),
             "g_PointerPosition" => write_f32s(buf, off, &ctx.pointer),

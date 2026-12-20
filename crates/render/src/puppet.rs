@@ -210,6 +210,73 @@ impl PuppetRig {
         self.parents.len()
     }
 
+    /// Returns `true` if any loaded animation clip drives per-bone alpha (`MDLA0006` `bone_alpha_tracks`)
+    /// with values differing from `1.0`.
+    #[must_use]
+    pub fn has_bone_alpha(&self) -> bool {
+        self.animations.values().any(|a| {
+            a.bone_alpha_tracks
+                .iter()
+                .any(|t| t.iter().any(|&v| (v - 1.0).abs() > 1e-3))
+        })
+    }
+
+    /// Evaluates per-bone alpha weights across active animation layers (`g_BonesAlpha[BONECOUNT]`),
+    /// writing `bone_count` clamped `[0, 1]` floats into `out` (default `1.0`).
+    pub fn evaluate_bone_alphas(
+        &self,
+        time_sec: f32,
+        blend_overrides: &[Option<f32>],
+        out: &mut Vec<f32>,
+    ) {
+        let bone_count = self.parents.len();
+        out.clear();
+        out.resize(bone_count, 1.0);
+        if !self.has_bone_alpha() {
+            return;
+        }
+        for (layer_idx, layer) in self.layers.iter().enumerate() {
+            let Some(clip) = self.animations.get(&layer.animation_id) else {
+                continue;
+            };
+            if clip.bone_alpha_tracks.is_empty() {
+                continue;
+            }
+            let weight = blend_overrides
+                .get(layer_idx)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| layer.blend.eval(time_sec))
+                .clamp(0.0, 1.0);
+            if weight <= 1e-5 {
+                continue;
+            }
+            let raw_frame = time_sec * layer.rate * clip.fps.max(0.0);
+            let frame = if clip.frame_count > 0 {
+                wrap_frame(raw_frame, clip.frame_count as f32, clip.mode)
+            } else {
+                0.0
+            };
+            let limit = bone_count.min(clip.bone_alpha_tracks.len());
+            for bi in 0..limit {
+                let track = &clip.bone_alpha_tracks[bi];
+                if track.is_empty() {
+                    continue;
+                }
+                let idx0 = (frame.floor().max(0.0) as usize).min(track.len() - 1);
+                let idx1 = (idx0 + 1).min(track.len() - 1);
+                let frac = (frame - frame.floor()).clamp(0.0, 1.0);
+                let sample = (track[idx0] + (track[idx1] - track[idx0]) * frac).clamp(0.0, 1.0);
+                if layer.additive {
+                    // Additive layers only modulate bones whose alpha deviates from opaque 1.0.
+                    out[bi] = (out[bi] + (sample - 1.0) * weight).clamp(0.0, 1.0);
+                } else {
+                    out[bi] = (out[bi] + (sample - out[bi]) * weight).clamp(0.0, 1.0);
+                }
+            }
+        }
+    }
+
     /// Original `animationlayers` JSON index for each active animation layer in this rig.
     #[must_use]
     pub fn layer_source_indices(&self) -> Vec<usize> {
@@ -783,6 +850,7 @@ mod tests {
                 frame_count: 2,
                 bone_tracks: Vec::new(),
                 extra_tracks: vec![vec![1.0, 0.5, 0.0]],
+                bone_alpha_tracks: Vec::new(),
             },
         );
         let rig = PuppetRig {
@@ -816,5 +884,48 @@ mod tests {
 
         rig.evaluate_blend_weights(0.1, &[Some(0.5)], &mut weights);
         assert!((weights[0] - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn evaluate_bone_alphas_interpolates_mdla0006_tracks() {
+        let mut anims = HashMap::new();
+        anims.insert(
+            200,
+            MdlAnimation {
+                id: 200,
+                name: "EyeFade".to_string(),
+                mode: MdlAnimationMode::Loop,
+                fps: 10.0,
+                frame_count: 2,
+                bone_tracks: Vec::new(),
+                extra_tracks: Vec::new(),
+                bone_alpha_tracks: vec![vec![1.0, 0.6, 0.2]],
+            },
+        );
+        let rig = PuppetRig {
+            parents: vec![-1],
+            inv_bind_world: vec![identity_mat4()],
+            default_local_trs: vec![BoneTrs::default()],
+            animations: anims,
+            layers: vec![PuppetAnimLayer {
+                source_index: 0,
+                animation_id: 200,
+                additive: false,
+                rate: 1.0,
+                blend: BlendCurve::Constant(1.0),
+            }],
+            scratch: RefCell::new(PuppetScratch {
+                cur_trs: vec![BoneTrs::default()],
+                local_mats: vec![identity_mat4()],
+                world_pose: vec![identity_mat4()],
+                visit_state: vec![0],
+                out_bytes: vec![0; 64],
+            }),
+        };
+        assert!(rig.has_bone_alpha());
+        let mut alphas = Vec::new();
+        rig.evaluate_bone_alphas(0.05, &[], &mut alphas);
+        assert_eq!(alphas.len(), 1);
+        assert!((alphas[0] - 0.8).abs() < 1e-5);
     }
 }
