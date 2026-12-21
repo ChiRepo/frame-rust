@@ -43,6 +43,57 @@ pub const MPV_EVENT_NONE: c_int = 0;
 pub const MPV_EVENT_SHUTDOWN: c_int = 1;
 /// Log message event (`mpv_event_id::MPV_EVENT_LOG_MESSAGE`).
 pub const MPV_EVENT_LOG_MESSAGE: c_int = 2;
+/// File load started (`mpv_event_id::MPV_EVENT_START_FILE`).
+pub const MPV_EVENT_START_FILE: c_int = 6;
+/// File playback ended (`mpv_event_id::MPV_EVENT_END_FILE`).
+pub const MPV_EVENT_END_FILE: c_int = 7;
+/// File loaded and ready for playback (`mpv_event_id::MPV_EVENT_FILE_LOADED`).
+pub const MPV_EVENT_FILE_LOADED: c_int = 8;
+
+/// `mpv_end_file_reason` values from `include/mpv/client.h`.
+pub const MPV_END_FILE_REASON_EOF: c_int = 0;
+/// Playback stopped by command (`mpv_end_file_reason::MPV_END_FILE_REASON_STOP`).
+pub const MPV_END_FILE_REASON_STOP: c_int = 2;
+/// Player exiting (`mpv_end_file_reason::MPV_END_FILE_REASON_QUIT`).
+pub const MPV_END_FILE_REASON_QUIT: c_int = 3;
+/// Playback failed due to an error (`mpv_end_file_reason::MPV_END_FILE_REASON_ERROR`).
+pub const MPV_END_FILE_REASON_ERROR: c_int = 4;
+/// Redirected to another playlist entry (`mpv_end_file_reason::MPV_END_FILE_REASON_REDIRECT`).
+pub const MPV_END_FILE_REASON_REDIRECT: c_int = 5;
+
+/// `struct mpv_event_end_file` layout from `include/mpv/client.h` (ABI v2.x).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MpvEventEndFile {
+    /// End reason (`MPV_END_FILE_REASON_*`).
+    pub reason: c_int,
+    /// Associated mpv error code (negative on failure when `reason == ERROR`).
+    pub error: c_int,
+    /// Entry ID of the ended playlist item.
+    pub playlist_entry_id: i64,
+    /// Entry ID of the inserted redirect item (if any).
+    pub playlist_insert_id: i64,
+    /// Number of inserted playlist items.
+    pub playlist_insert_num_entries: c_int,
+}
+
+/// High-level decoded `libmpv` event returned by [`MpvHandle::drain_events_detailed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MpvEventKind {
+    /// `MPV_EVENT_SHUTDOWN`.
+    Shutdown,
+    /// `MPV_EVENT_START_FILE`.
+    StartFile,
+    /// `MPV_EVENT_FILE_LOADED`.
+    FileLoaded,
+    /// `MPV_EVENT_END_FILE` with `reason` and `error` copied out safely.
+    EndFile {
+        /// `MPV_END_FILE_REASON_*`.
+        reason: i32,
+        /// Negative `mpv_error` code when `reason == MPV_END_FILE_REASON_ERROR`.
+        error: i32,
+    },
+}
 
 /// `struct mpv_event` layout from `include/mpv/client.h`.
 #[repr(C)]
@@ -549,6 +600,23 @@ impl MpvHandle {
         Some(s)
     }
 
+    /// Reads an optional boolean flag property (`MPV_FORMAT_FLAG`).
+    #[must_use]
+    pub fn get_property_flag(&self, name: &str) -> Option<bool> {
+        let c_name = to_cstring(name).ok()?;
+        let mut out: c_int = 0;
+        // SAFETY: `out` is valid writable `c_int` memory matching `MpvFormat::Flag`.
+        let code = unsafe {
+            (self.lib.fn_get_property)(
+                self.raw,
+                c_name.as_ptr(),
+                MpvFormat::Flag as c_int,
+                std::ptr::from_mut(&mut out).cast(),
+            )
+        };
+        (code >= 0).then_some(out != 0)
+    }
+
     /// Reads an optional `i64` property (`MPV_FORMAT_INT64`).
     #[must_use]
     pub fn get_property_i64(&self, name: &str) -> Option<i64> {
@@ -598,10 +666,10 @@ impl MpvHandle {
         self.check(&format!("mpv_command({args:?})"), code)
     }
 
-    /// Drains all currently queued mpv events without blocking. Returns `true` if
-    /// `MPV_EVENT_SHUTDOWN` was observed.
-    pub fn drain_events(&self) -> bool {
-        let mut saw_shutdown = false;
+    /// Drains all currently queued mpv events without blocking, returning structured lifecycle
+    /// events including `FILE_LOADED` and `END_FILE`.
+    pub fn drain_events_detailed(&self) -> Vec<MpvEventKind> {
+        let mut events = Vec::new();
         loop {
             // SAFETY: Calling `mpv_wait_event` with `timeout = 0.0` is non-blocking and returns
             // a valid pointer owned by `self.raw` until the next `mpv_wait_event` call.
@@ -610,15 +678,35 @@ impl MpvHandle {
                 break;
             }
             // SAFETY: `ev_ptr` is non-null and aligned to `MpvEvent`.
-            let event_id = unsafe { (*ev_ptr).event_id };
+            let (event_id, data) = unsafe { ((*ev_ptr).event_id, (*ev_ptr).data) };
             if event_id == MPV_EVENT_NONE {
                 break;
             }
-            if event_id == MPV_EVENT_SHUTDOWN {
-                saw_shutdown = true;
+            match event_id {
+                MPV_EVENT_SHUTDOWN => events.push(MpvEventKind::Shutdown),
+                MPV_EVENT_START_FILE => events.push(MpvEventKind::StartFile),
+                MPV_EVENT_FILE_LOADED => events.push(MpvEventKind::FileLoaded),
+                MPV_EVENT_END_FILE if !data.is_null() => {
+                    // SAFETY: When `event_id == MPV_EVENT_END_FILE`, `data` points to a valid
+                    // `MpvEventEndFile` owned by `self.raw` until the next `mpv_wait_event` call.
+                    let end = unsafe { *data.cast::<MpvEventEndFile>() };
+                    events.push(MpvEventKind::EndFile {
+                        reason: end.reason,
+                        error: end.error,
+                    });
+                }
+                _ => {}
             }
         }
-        saw_shutdown
+        events
+    }
+
+    /// Drains all currently queued mpv events without blocking. Returns `true` if
+    /// `MPV_EVENT_SHUTDOWN` was observed.
+    pub fn drain_events(&self) -> bool {
+        self.drain_events_detailed()
+            .iter()
+            .any(|e| matches!(e, MpvEventKind::Shutdown))
     }
 
     fn check(&self, op: &str, code: c_int) -> Result<()> {

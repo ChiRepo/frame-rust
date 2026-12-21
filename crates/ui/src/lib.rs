@@ -16,6 +16,7 @@ pub mod supervisor;
 pub mod updater;
 pub mod window;
 pub mod workshop;
+pub mod youtube;
 
 /// Returns the per-user diagnostics log directory (`%LOCALAPPDATA%\frame-rust\logs`).
 #[must_use]

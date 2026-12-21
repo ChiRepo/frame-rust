@@ -43,6 +43,7 @@ pub const UI_ENTRY_URL: &str = "https://frameui.localhost/index.html";
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const STYLES_CSS: &str = include_str!("../assets/styles.css");
 const APP_JS: &str = include_str!("../assets/app.js");
+const YOUTUBE_JS: &str = include_str!("../assets/youtube.js");
 
 /// Embedded `frame-rust` application logo PNG (used in the UI header and taskbar).
 pub const APP_LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
@@ -89,6 +90,11 @@ pub fn serve_ui_request(
             StatusCode::OK,
             "application/javascript; charset=utf-8",
             APP_JS,
+        ),
+        "youtube.js" => text_response(
+            StatusCode::OK,
+            "application/javascript; charset=utf-8",
+            YOUTUBE_JS,
         ),
         "logo.png" => Response::builder()
             .status(StatusCode::OK)

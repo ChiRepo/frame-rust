@@ -15,7 +15,7 @@ use frame_desktop_host::{
     SystemTrayIcon, TrayCommand, enable_per_monitor_dpi_awareness, enumerate_monitors,
     trim_process_working_set,
 };
-use frame_scene::{AppSettings, normalize_wallpaper_key, scan_wallpaper_library};
+use frame_scene::{AppSettings, YouTubeQuality, normalize_wallpaper_key, scan_wallpaper_library};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{
@@ -49,6 +49,11 @@ use crate::window::{
 use crate::workshop::{
     WorkshopFolderWatcher, WorkshopPageResult, detect_workshop_dir, fetch_workshop_page,
     open_external_uri, open_in_browser, open_in_steam_client,
+};
+use crate::youtube::{
+    YouTubeDownloadOutcome, YouTubeDownloadProgress, YouTubeDownloadRequest, YouTubePreview,
+    YouTubeToolStatus, check_ytdlp_status, download_youtube_wallpaper_with_progress,
+    probe_youtube_url, save_youtube_stream_wallpaper,
 };
 
 /// Startup configuration for [`UiApp`].
@@ -355,6 +360,55 @@ impl UiSession {
             format!("window.__frameUpdateProgress && window.__frameUpdateProgress({json});");
         let _ = self.webview.evaluate_script(&script);
     }
+
+    fn push_youtube_status(&self, status: &YouTubeToolStatus) {
+        let Ok(json) = serde_json::to_string(status) else {
+            return;
+        };
+        let script = format!("window.__frameYouTubeStatus && window.__frameYouTubeStatus({json});");
+        let _ = self.webview.evaluate_script(&script);
+    }
+
+    fn push_youtube_preview(&self, res: &Result<YouTubePreview, String>) {
+        let payload = match res {
+            Ok(preview) => serde_json::json!({ "ok": true, "preview": preview }),
+            Err(err) => serde_json::json!({ "ok": false, "error": err }),
+        };
+        let Ok(json) = serde_json::to_string(&payload) else {
+            return;
+        };
+        let script =
+            format!("window.__frameYouTubePreview && window.__frameYouTubePreview({json});");
+        let _ = self.webview.evaluate_script(&script);
+    }
+
+    fn push_youtube_progress(&self, progress: &YouTubeDownloadProgress) {
+        let Ok(json) = serde_json::to_string(progress) else {
+            return;
+        };
+        let script =
+            format!("window.__frameYouTubeProgress && window.__frameYouTubeProgress({json});");
+        let _ = self.webview.evaluate_script(&script);
+    }
+
+    fn push_youtube_done(&self, outcome: &YouTubeDownloadOutcome) {
+        let (ok, error) = match &outcome.result {
+            Ok(_) => (true, None),
+            Err(err) => (false, Some(err.as_str())),
+        };
+        let payload = serde_json::json!({
+            "ok": ok,
+            "videoId": outcome.video_id,
+            "title": outcome.title,
+            "audioFallbackUsed": outcome.audio_fallback_used,
+            "error": error,
+        });
+        let Ok(json) = serde_json::to_string(&payload) else {
+            return;
+        };
+        let script = format!("window.__frameYouTubeDone && window.__frameYouTubeDone({json});");
+        let _ = self.webview.evaluate_script(&script);
+    }
 }
 
 struct ExternalDownloadOutcome {
@@ -387,6 +441,17 @@ pub struct UiApp {
     external_dl_tx: Sender<ExternalDownloadOutcome>,
     external_dl_rx: Receiver<ExternalDownloadOutcome>,
     active_external_downloads: usize,
+    yt_status_tx: Sender<YouTubeToolStatus>,
+    yt_status_rx: Receiver<YouTubeToolStatus>,
+    yt_probe_tx: Sender<Result<YouTubePreview, String>>,
+    yt_probe_rx: Receiver<Result<YouTubePreview, String>>,
+    yt_dl_prog_tx: Sender<YouTubeDownloadProgress>,
+    yt_dl_prog_rx: Receiver<YouTubeDownloadProgress>,
+    yt_dl_tx: Sender<YouTubeDownloadOutcome>,
+    yt_dl_rx: Receiver<YouTubeDownloadOutcome>,
+    yt_probe_cancel: Arc<AtomicBool>,
+    yt_dl_cancel: Arc<AtomicBool>,
+    yt_task_active: bool,
     update_tx: Sender<UpdateCheckResult>,
     update_rx: Receiver<UpdateCheckResult>,
     update_progress_tx: Sender<UpdateDownloadProgress>,
@@ -428,6 +493,12 @@ impl UiApp {
         let (external_tx, external_rx) = mpsc::channel();
         let (external_dl_prog_tx, external_dl_prog_rx) = mpsc::channel();
         let (external_dl_tx, external_dl_rx) = mpsc::channel();
+        let (yt_status_tx, yt_status_rx) = mpsc::channel();
+        let (yt_probe_tx, yt_probe_rx) = mpsc::channel();
+        let (yt_dl_prog_tx, yt_dl_prog_rx) = mpsc::channel();
+        let (yt_dl_tx, yt_dl_rx) = mpsc::channel();
+        let yt_probe_cancel = Arc::new(AtomicBool::new(false));
+        let yt_dl_cancel = Arc::new(AtomicBool::new(false));
         let (update_tx, update_rx) = mpsc::channel();
         let (update_progress_tx, update_progress_rx) = mpsc::channel();
         let (install_update_tx, install_update_rx) = mpsc::channel();
@@ -467,6 +538,17 @@ impl UiApp {
             external_dl_tx,
             external_dl_rx,
             active_external_downloads: 0,
+            yt_status_tx,
+            yt_status_rx,
+            yt_probe_tx,
+            yt_probe_rx,
+            yt_dl_prog_tx,
+            yt_dl_prog_rx,
+            yt_dl_tx,
+            yt_dl_rx,
+            yt_probe_cancel,
+            yt_dl_cancel,
+            yt_task_active: false,
             update_tx,
             update_rx,
             update_progress_tx,
@@ -669,6 +751,96 @@ impl UiApp {
                 }
                 self.push_state_to_ui(Some(toast));
             }
+            while let Ok(yt_status) = self.yt_status_rx.try_recv() {
+                if let Some(ref session) = self.session {
+                    session.push_youtube_status(&yt_status);
+                }
+            }
+            while let Ok(yt_preview) = self.yt_probe_rx.try_recv() {
+                if let Some(ref session) = self.session {
+                    session.push_youtube_preview(&yt_preview);
+                }
+            }
+            let mut latest_yt_prog: Option<YouTubeDownloadProgress> = None;
+            while let Ok(p) = self.yt_dl_prog_rx.try_recv() {
+                latest_yt_prog = Some(p);
+            }
+            if let Some(ref prog) = latest_yt_prog
+                && let Some(ref session) = self.session
+            {
+                session.push_youtube_progress(prog);
+            }
+            while let Ok(outcome) = self.yt_dl_rx.try_recv() {
+                self.yt_task_active = false;
+                let toast = match &outcome.result {
+                    Ok(dir) => {
+                        self.rescan_library();
+                        let fb_note = if outcome.audio_fallback_used {
+                            " (pre-muxed audio — install ffmpeg for HD audio)"
+                        } else {
+                            ""
+                        };
+                        if outcome.apply {
+                            let target_mon = self.settings.resolved_default_monitor().to_string();
+                            if target_mon == "default" {
+                                self.settings.monitors.clear();
+                            } else {
+                                self.settings.monitors.remove("default");
+                            }
+                            self.settings
+                                .set_monitor_wallpaper(target_mon.clone(), dir.clone());
+                            let _ = self.settings.save(&self.config_path);
+                            match self.supervisor.apply_on_monitor(
+                                &target_mon,
+                                dir.clone(),
+                                Some(outcome.title.clone()),
+                                &self.settings,
+                            ) {
+                                Ok(()) => {
+                                    self.sync_tray_tooltip();
+                                    UiToast {
+                                        kind: "ok".into(),
+                                        message: format!(
+                                            "Imported & applied {}{fb_note}",
+                                            outcome.title
+                                        ),
+                                    }
+                                }
+                                Err(err) => UiToast {
+                                    kind: "error".into(),
+                                    message: format!(
+                                        "Imported {}, launch failed: {err}",
+                                        outcome.title
+                                    ),
+                                },
+                            }
+                        } else {
+                            UiToast {
+                                kind: "ok".into(),
+                                message: format!(
+                                    "Imported {} into Installed{fb_note}",
+                                    outcome.title
+                                ),
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!("youtube import `{}` failed: {err}", outcome.video_id);
+                        UiToast {
+                            kind: if err.to_ascii_lowercase().contains("cancelled") {
+                                "info".into()
+                            } else {
+                                "error".into()
+                            },
+                            message: err.clone(),
+                        }
+                    }
+                };
+                if let Some(ref session) = self.session {
+                    session.push_youtube_done(&outcome);
+                }
+                self.push_state_to_ui(Some(toast));
+            }
             while let Ok(upd) = self.update_rx.try_recv() {
                 let notify_toast = if let Some(ref err) = upd.error {
                     tracing::warn!("update check failed: {err}");
@@ -859,7 +1031,7 @@ impl UiApp {
             // wallpaper hotswaps so the retiring worker exits within ~25 ms of frame 1.
             let timeout_ms = if self.supervisor.has_retiring() {
                 25
-            } else if self.active_external_downloads > 0 {
+            } else if self.active_external_downloads > 0 || self.yt_task_active {
                 50
             } else if self.session.is_none() && self.pending_auto_resume.is_none() {
                 1000
@@ -878,8 +1050,10 @@ impl UiApp {
             }
         }
 
-        // Strict teardown order: destroy WebView2 UI -> unregister hotkeys -> remove tray ->
-        // stop workers -> release single-instance mutex so nothing locks install files.
+        // Strict teardown order: cancel external subprocesses -> destroy WebView2 UI ->
+        // unregister hotkeys -> remove tray -> stop workers -> release single-instance mutex.
+        self.yt_probe_cancel.store(true, Ordering::Release);
+        self.yt_dl_cancel.store(true, Ordering::Release);
         self.session = None;
         self.hotkeys = None;
         self.tray = None;
@@ -1853,6 +2027,94 @@ impl UiApp {
                         result,
                     });
                 });
+            }
+            UiRequest::CheckYtdlp => {
+                let tx = self.yt_status_tx.clone();
+                std::thread::spawn(move || {
+                    let status = check_ytdlp_status();
+                    let _ = tx.send(status);
+                });
+            }
+            UiRequest::ProbeYouTubeUrl { url } => {
+                // Cancel any previous in-flight probe and allocate a fresh token so stale
+                // responses can never un-cancel or overwrite the newer probe.
+                self.yt_probe_cancel.store(true, Ordering::Release);
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.yt_probe_cancel = Arc::clone(&cancel);
+                let tx = self.yt_probe_tx.clone();
+                std::thread::spawn(move || {
+                    let res = probe_youtube_url(&url, Some(&cancel));
+                    if !cancel.load(Ordering::Acquire) {
+                        let _ = tx.send(res);
+                    }
+                });
+            }
+            UiRequest::DownloadYouTubeWallpaper {
+                url,
+                quality,
+                include_audio,
+                apply,
+            } => {
+                if self.yt_task_active {
+                    self.push_state_to_ui(Some(UiToast {
+                        kind: "info".into(),
+                        message: "A YouTube download is already in progress. Cancel it first."
+                            .into(),
+                    }));
+                } else {
+                    let parsed_quality = YouTubeQuality::parse(&quality).unwrap_or_default();
+                    let req = YouTubeDownloadRequest {
+                        url,
+                        quality: parsed_quality,
+                        include_audio,
+                        apply,
+                    };
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    self.yt_dl_cancel = Arc::clone(&cancel);
+                    let tx = self.yt_dl_tx.clone();
+                    let ptx = self.yt_dl_prog_tx.clone();
+                    self.yt_task_active = true;
+                    std::thread::spawn(move || {
+                        let outcome =
+                            download_youtube_wallpaper_with_progress(&req, &cancel, |p| {
+                                let _ = ptx.send(p);
+                            });
+                        let _ = tx.send(outcome);
+                    });
+                }
+            }
+            UiRequest::AddYouTubeStream {
+                url,
+                quality,
+                include_audio,
+                apply,
+            } => {
+                if self.yt_task_active {
+                    self.push_state_to_ui(Some(UiToast {
+                        kind: "info".into(),
+                        message: "A YouTube task is already in progress. Cancel it first.".into(),
+                    }));
+                } else {
+                    let parsed_quality = YouTubeQuality::parse(&quality).unwrap_or_default();
+                    let req = YouTubeDownloadRequest {
+                        url,
+                        quality: parsed_quality,
+                        include_audio,
+                        apply,
+                    };
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    self.yt_dl_cancel = Arc::clone(&cancel);
+                    let tx = self.yt_dl_tx.clone();
+                    self.yt_task_active = true;
+                    std::thread::spawn(move || {
+                        let outcome = save_youtube_stream_wallpaper(&req, &cancel);
+                        let _ = tx.send(outcome);
+                    });
+                }
+            }
+            UiRequest::CancelYouTubeTask => {
+                self.yt_probe_cancel.store(true, Ordering::Release);
+                self.yt_dl_cancel.store(true, Ordering::Release);
             }
             UiRequest::ToggleFavorite { path } => {
                 let wp_path = PathBuf::from(&path);

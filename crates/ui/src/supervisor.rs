@@ -96,11 +96,11 @@ struct RetiringWorker {
     started_at: Instant,
 }
 
-/// RAII Win32 Job Object ensuring all spawned wallpaper workers terminate on drop.
-struct OwnedJobObject(HANDLE);
+/// RAII Win32 Job Object ensuring all spawned child processes terminate on drop.
+pub(crate) struct OwnedJobObject(HANDLE);
 
 impl OwnedJobObject {
-    fn new_kill_on_close() -> Result<Self, String> {
+    pub(crate) fn new_kill_on_close() -> Result<Self, String> {
         // SAFETY: `CreateJobObjectW(None, None)` creates an anonymous Job Object handle.
         let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
             .map_err(|e| format!("CreateJobObjectW failed: {e}"))?;
@@ -125,7 +125,7 @@ impl OwnedJobObject {
         Ok(Self(handle))
     }
 
-    fn assign(&self, child: &Child) {
+    pub(crate) fn assign(&self, child: &Child) {
         let proc_handle = HANDLE(child.as_raw_handle());
         // SAFETY: Both handles are valid live Win32 kernel handles.
         unsafe {

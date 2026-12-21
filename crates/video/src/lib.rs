@@ -13,9 +13,15 @@ pub mod scaling;
 pub use error::{Result, VideoError};
 pub use mpv_ffi::MpvLibrary;
 #[cfg(any(windows, target_os = "linux"))]
-pub use mpv_ffi::{MpvHandle, candidate_mpv_dll_paths};
+pub use mpv_ffi::{
+    MPV_END_FILE_REASON_EOF, MPV_END_FILE_REASON_ERROR, MPV_END_FILE_REASON_QUIT,
+    MPV_END_FILE_REASON_REDIRECT, MPV_END_FILE_REASON_STOP, MpvEventEndFile, MpvEventKind,
+    MpvHandle, candidate_mpv_dll_paths,
+};
 #[cfg(any(windows, target_os = "linux"))]
-pub use player::{MpvRenderBackend, VideoPlaybackStats, VideoPlayer, VideoPlayerConfig};
+pub use player::{
+    MpvRenderBackend, StreamLoadOptions, VideoPlaybackStats, VideoPlayer, VideoPlayerConfig,
+};
 pub use scaling::{MpvScalingOptions, VideoScaleMode};
 
 /// Returns the crate identifier for smoke testing the workspace layout.

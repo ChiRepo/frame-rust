@@ -8,7 +8,7 @@ use raw_window_handle::RawWindowHandle;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::error::{Result, VideoError};
-use crate::mpv_ffi::{MpvHandle, MpvLibrary};
+use crate::mpv_ffi::{MpvEventKind, MpvHandle, MpvLibrary};
 use crate::scaling::VideoScaleMode;
 
 /// Rendering & hardware decoding profile for `libmpv` on Windows.
@@ -92,6 +92,20 @@ pub struct VideoPlayerConfig {
     /// Optional explicit D3D11 adapter name (e.g. `"AMD Radeon 780M Graphics"`) to keep
     /// laptop discrete GPUs asleep during video playback.
     pub d3d11_adapter: Option<String>,
+    /// Enables bounded HTTPS streaming cache, strict `protocol_whitelist`, and silent
+    /// `terminal=no`/`msg-level=all=no` logging so signed stream URLs never leak to stderr.
+    pub stream_mode: bool,
+    /// When `stream_mode` is true and this is `false`, disables audio track decoding (`aid=no`).
+    pub stream_include_audio: bool,
+}
+
+/// Options applied when loading a remote HTTPS stream URL into [`VideoPlayer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamLoadOptions {
+    /// `true` for livestreams (`loop-file=no`), `false` for VODs (`loop-file=inf`).
+    pub is_live: bool,
+    /// `true` when an audio track should be decoded (`aid=auto`), `false` for video-only (`aid=no`).
+    pub include_audio: bool,
 }
 
 impl Default for VideoPlayerConfig {
@@ -104,6 +118,8 @@ impl Default for VideoPlayerConfig {
             speed: 1.0,
             loop_file: true,
             d3d11_adapter: None,
+            stream_mode: false,
+            stream_include_audio: false,
         }
     }
 }
@@ -260,7 +276,8 @@ impl VideoPlayer {
             ("image-display-duration", "inf"),
             ("idle", "yes"),
             ("interpolation", "no"),
-            // Small demuxer cache keeps local looping wallpaper RAM footprint tiny.
+            // Small demuxer cache keeps local looping wallpaper RAM footprint tiny; stream mode
+            // overrides these immediately below with bounded network buffering.
             ("cache", "no"),
             ("demuxer-max-bytes", "8MiB"),
             ("demuxer-max-back-bytes", "2MiB"),
@@ -277,6 +294,29 @@ impl VideoPlayer {
             // Non-fatal if an older libmpv ignores a minor tuning option, log at debug.
             if let Err(err) = handle.set_option_string(opt, val) {
                 tracing::debug!(option = opt, value = val, error = %err, "optional mpv tuning skipped");
+            }
+        }
+
+        if config.stream_mode {
+            for (opt, val) in [
+                ("terminal", "no"),
+                ("msg-level", "all=no"),
+                ("cache", "yes"),
+                ("demuxer-max-bytes", "32MiB"),
+                ("demuxer-max-back-bytes", "8MiB"),
+                ("demuxer-readahead-secs", "20"),
+                ("demuxer-lavf-o", "protocol_whitelist=https,tls,tcp,hls"),
+                (
+                    "stream-lavf-o",
+                    "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
+                ),
+            ] {
+                if let Err(err) = handle.set_option_string(opt, val) {
+                    tracing::debug!(option = opt, error = %err, "optional stream mpv option skipped");
+                }
+            }
+            if !config.stream_include_audio {
+                let _ = handle.set_option_string("aid", "no");
             }
         }
 
@@ -335,6 +375,75 @@ impl VideoPlayer {
         }
         let path_str = path.to_string_lossy();
         self.handle.command(&["loadfile", &path_str, "replace"])
+    }
+
+    /// Loads and starts playing a validated remote `https://` video stream URL.
+    ///
+    /// Keeps `keep-open=yes` so reconnects/re-resolves hold the last frame instead of flashing
+    /// black, and configures `loop-file=no` for livestreams vs `loop-file=inf` for VODs.
+    /// Redacts the URL/query string from any returned error.
+    pub fn load_stream(&self, video_url: &str, opts: &StreamLoadOptions) -> Result<()> {
+        if !video_url.starts_with("https://") {
+            return Err(VideoError::MpvApi {
+                operation: "load_stream".to_string(),
+                code: -1,
+                message: "stream URL must start with https://".to_string(),
+            });
+        }
+        let _ = self
+            .handle
+            .set_property_string("loop-file", if opts.is_live { "no" } else { "inf" });
+        let _ = self.handle.set_property_string("keep-open", "yes");
+        let _ = self
+            .handle
+            .set_property_string("aid", if opts.include_audio { "auto" } else { "no" });
+        self.handle
+            .command(&["loadfile", video_url, "replace"])
+            .map_err(|err| match err {
+                VideoError::MpvApi { code, message, .. } => VideoError::MpvApi {
+                    operation: "load_stream(<redacted>)".to_string(),
+                    code,
+                    message,
+                },
+                other => other,
+            })
+    }
+
+    /// Attaches a separate `https://` audio stream URL (used for split DASH YouTube streams
+    /// after `MPV_EVENT_FILE_LOADED`). Safe with `;` in query strings (unlike `audio-files`).
+    pub fn add_audio_track(&self, audio_url: &str) -> Result<()> {
+        if !audio_url.starts_with("https://") {
+            return Err(VideoError::MpvApi {
+                operation: "add_audio_track".to_string(),
+                code: -1,
+                message: "audio stream URL must start with https://".to_string(),
+            });
+        }
+        self.handle
+            .command(&["audio-add", audio_url, "select"])
+            .map_err(|err| match err {
+                VideoError::MpvApi { code, message, .. } => VideoError::MpvApi {
+                    operation: "add_audio_track(<redacted>)".to_string(),
+                    code,
+                    message,
+                },
+                other => other,
+            })
+    }
+
+    /// Returns `true` when `libmpv` reports `eof-reached=yes` (important with `keep-open=yes`
+    /// because clean EOF on a livestream does not emit `MPV_EVENT_END_FILE`).
+    #[must_use]
+    pub fn eof_reached(&self) -> bool {
+        self.handle
+            .get_property_flag("eof-reached")
+            .unwrap_or(false)
+    }
+
+    /// Drains pending `libmpv` events without blocking, returning structured lifecycle events.
+    #[must_use]
+    pub fn drain_events_detailed(&self) -> Vec<MpvEventKind> {
+        self.handle.drain_events_detailed()
     }
 
     /// Pauses or resumes video decoding & presentation (no-op if state is unchanged).

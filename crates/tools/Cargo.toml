@@ -21,3 +21,4 @@ frame-video = { path = "../video" }
 
 [target.'cfg(windows)'.dependencies]
 frame-web = { path = "../web" }
+serde_json = "1.0.157"

@@ -2211,16 +2211,31 @@
 
       const card = document.createElement("div");
       card.className = "display-info-card";
-      card.innerHTML = `
-        <div class="display-info-head">
-          <strong>${m.label}${m.isPrimary ? " · Primary" : ""}</strong>
-          <span class="meta-mono">${m.deviceName}</span>
-        </div>
-        <div class="display-kv"><span>Resolution</span><code>${m.width} × ${m.height}</code></div>
-        <div class="display-kv"><span>Origin</span><code>(${m.x}, ${m.y})</code></div>
-        <div class="display-kv"><span>DPI Scale</span><code>${m.dpiPercent}%</code></div>
-        <div class="display-kv"><span>Wallpaper</span><code>${wp ? wp.title : (m.assignedPath || "None")}</code></div>
-      `;
+      const head = document.createElement("div");
+      head.className = "display-info-head";
+      const titleEl = document.createElement("strong");
+      titleEl.textContent = `${m.label}${m.isPrimary ? " · Primary" : ""}`;
+      const devEl = document.createElement("span");
+      devEl.className = "meta-mono";
+      devEl.textContent = m.deviceName || "";
+      head.append(titleEl, devEl);
+      card.appendChild(head);
+      const rows = [
+        ["Resolution", `${m.width} × ${m.height}`],
+        ["Origin", `(${m.x}, ${m.y})`],
+        ["DPI Scale", `${m.dpiPercent}%`],
+        ["Wallpaper", wp ? wp.title : (m.assignedPath || "None")],
+      ];
+      for (const [k, v] of rows) {
+        const kv = document.createElement("div");
+        kv.className = "display-kv";
+        const sp = document.createElement("span");
+        sp.textContent = k;
+        const code = document.createElement("code");
+        code.textContent = v;
+        kv.append(sp, code);
+        card.appendChild(kv);
+      }
       list.appendChild(card);
     }
   }
@@ -2635,6 +2650,7 @@
     const isLib = viewName === "installed" || viewName === "favorites";
     document.getElementById("view-library").classList.toggle("is-active", isLib);
     document.getElementById("view-discover").classList.toggle("is-active", viewName === "discover");
+    document.getElementById("view-youtube").classList.toggle("is-active", viewName === "youtube");
     document.getElementById("view-displays").classList.toggle("is-active", viewName === "displays");
     document.getElementById("view-settings").classList.toggle("is-active", viewName === "settings");
 
@@ -2642,6 +2658,8 @@
       renderGrid();
     } else if (viewName === "discover") {
       setDiscoverSource(state.discoverSource);
+    } else if (viewName === "youtube") {
+      if (window.__frameYouTubeTabOpened) window.__frameYouTubeTabOpened();
     } else if (viewName === "displays") {
       requestAnimationFrame(renderDisplays);
     }
