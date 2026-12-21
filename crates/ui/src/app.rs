@@ -133,20 +133,18 @@ impl Drop for UiSession {
     }
 }
 
-/// Compact WebView2 browser arguments kept strictly under 520 characters to stay well below
-/// WebView2 Runtime 159+'s ~600-character `AdditionalBrowserArguments` limit (`0x80070490`).
+/// Compact, memory-hardened WebView2 browser arguments kept strictly under 520 characters to stay
+/// well below WebView2 Runtime 159+'s ~600-character `AdditionalBrowserArguments` limit (`0x80070490`).
 const UI_BROWSER_ARGS: &str = "\
---disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter,BackForwardCache,Prerender2,LensOverlay,msEdgeSidebarV2,msEdgeMiniMenu \
---no-first-run \
---disable-background-networking \
+--disable-features=msWebOOUI,msPdfOOUI,BackForwardCache,Prerender2,PaintHolding,SpareRendererForSitePerProcess,msEdgeSidebarV2,msEdgeMiniMenu \
 --disable-component-update \
 --disable-sync \
 --disable-extensions \
 --renderer-process-limit=1 \
 --num-raster-threads=2 \
---js-flags=--max-old-space-size=128 \
---force-gpu-mem-available-mb=256 \
---disk-cache-size=16777216";
+--js-flags=--max-old-space-size=128,--optimize-for-size \
+--force-gpu-mem-available-mb=128 \
+--disk-cache-size=8388608";
 
 impl UiSession {
     fn open(

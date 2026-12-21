@@ -1,12 +1,19 @@
 //! Per-monitor WebView2 wallpaper host powered by `wry` (`build_as_child`).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use frame_scene::WallpaperProject;
-use raw_window_handle::HasWindowHandle;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::Value;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, GetClassNameW, IsWindow, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE,
+};
+use windows::core::BOOL;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{
     MemoryUsageLevel, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
@@ -77,6 +84,8 @@ pub struct WebWallpaperView {
     // Field declaration order matters: drop `webview` before `_web_context`.
     webview: WebView,
     _web_context: WebContext,
+    parent_hwnd: isize,
+    render_host_hwnd: Cell<isize>,
     dpi_scale: f32,
     paused: bool,
     muted: bool,
@@ -95,7 +104,7 @@ fn web_wallpaper_data_dir() -> PathBuf {
     base.join("frame-rust").join("webview-wallpaper")
 }
 
-/// Compact WebView2 browser arguments for web wallpapers.
+/// Compact, memory-hardened WebView2 browser arguments for web wallpapers.
 ///
 /// Must stay strictly under 520 characters (WebView2 Runtime 159+ rejects
 /// `AdditionalBrowserArguments` above ~600 chars with `HRESULT(0x80070490)`), and must remain
@@ -103,15 +112,14 @@ fn web_wallpaper_data_dir() -> PathBuf {
 /// `HRESULT(0x8007139F)` (`ERROR_INVALID_STATE`).
 const WEB_WALLPAPER_BROWSER_ARGS: &str = "\
 --autoplay-policy=no-user-gesture-required \
---disable-features=msWebOOUI,Translate,OptimizationHints,MediaRouter,BackForwardCache,Prerender2 \
---no-first-run \
---disable-background-networking \
+--disable-features=msWebOOUI,BackForwardCache,Prerender2,PaintHolding,SpareRendererForSitePerProcess,msEdgeSidebarV2 \
 --disable-sync \
 --disable-extensions \
 --renderer-process-limit=1 \
---js-flags=--max-old-space-size=128 \
---force-gpu-mem-available-mb=192 \
---disk-cache-size=16777216 \
+--num-raster-threads=2 \
+--js-flags=--max-old-space-size=128,--optimize-for-size \
+--force-gpu-mem-available-mb=128 \
+--disk-cache-size=8388608 \
 --disable-background-timer-throttling \
 --disable-renderer-backgrounding \
 --disable-backgrounding-occluded-windows";
@@ -246,9 +254,20 @@ impl WebWallpaperView {
             "initialized WebView2 wallpaper"
         );
 
+        let parent_hwnd = parent_window
+            .window_handle()
+            .ok()
+            .and_then(|h| match h.as_raw() {
+                RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+                _ => None,
+            })
+            .unwrap_or(0);
+
         Ok(Self {
             webview,
             _web_context: web_context,
+            parent_hwnd,
+            render_host_hwnd: Cell::new(0),
             dpi_scale: config.dpi_scale.max(0.5),
             paused: false,
             muted: config.muted,
@@ -486,45 +505,51 @@ impl WebWallpaperView {
             .map_err(|e| WebError::WebView(e.to_string()))
     }
 
-    /// Dispatches a trusted browser-level mouse event via WebView2 CDP `Input.dispatchMouseEvent`.
+    /// Locates and caches WebView2's `Chrome_RenderWidgetHostHWND` child window.
     ///
-    /// Routing through Chromium's browser-process `InputRouter` handles hit-testing, CSS `:hover`,
-    /// pointer capture, and cross-origin `<iframe>` wallpapers (e.g. Elastic Man) without stealing
-    /// desktop focus or violating the Same-Origin Policy.
-    fn dispatch_cdp_mouse_event(
+    /// Posting native Win32 mouse messages directly to this HWND feeds Chromium's own
+    /// `RenderWidgetHostViewAura` input router (handling cross-origin `<iframe>` OOPIF hit-tests,
+    /// DPI conversion, CSS `:hover`, WebGL raycasts, and `isTrusted: true` events) with **zero**
+    /// DevTools/CDP agent overhead and **zero** JS IPC heap churn.
+    fn resolve_render_host_hwnd(&self) -> Option<HWND> {
+        let cached = self.render_host_hwnd.get();
+        if cached != 0 {
+            let hwnd = HWND(cached as *mut core::ffi::c_void);
+            // SAFETY: `IsWindow` safely validates whether a cached Win32 `HWND` is still alive.
+            if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                return Some(hwnd);
+            }
+            self.render_host_hwnd.set(0);
+        }
+
+        let found = find_chrome_render_widget_host(self.webview.hwnd()).or_else(|| {
+            if self.parent_hwnd != 0 {
+                find_chrome_render_widget_host(HWND(self.parent_hwnd as *mut core::ffi::c_void))
+            } else {
+                None
+            }
+        });
+        if let Some(hwnd) = found {
+            self.render_host_hwnd.set(hwnd.0 as isize);
+        }
+        found
+    }
+
+    /// Posts a native Win32 mouse message directly into `Chrome_RenderWidgetHostHWND`.
+    fn post_native_mouse_message(
         &self,
-        event_type: &str,
+        msg: u32,
+        wparam: usize,
         local_x: i32,
         local_y: i32,
-        button: &str,
-        buttons: u8,
-        click_count: u8,
-    ) -> Result<()> {
-        let params_json = format_cdp_mouse_params(
-            event_type,
-            local_x,
-            local_y,
-            self.dpi_scale,
-            button,
-            buttons,
-            click_count,
-        );
-        let method_w: Vec<u16> = "Input.dispatchMouseEvent\0".encode_utf16().collect();
-        let params_w: Vec<u16> = params_json
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let core = self.webview.webview();
-        // SAFETY: `method_w` and `params_w` are valid NUL-terminated UTF-16 buffers for the
-        // duration of `CallDevToolsProtocolMethod`; `None` is a valid optional completion handler.
-        unsafe {
-            core.CallDevToolsProtocolMethod(
-                windows_core::PCWSTR(method_w.as_ptr()),
-                windows_core::PCWSTR(params_w.as_ptr()),
-                None,
-            )
-        }
-        .map_err(|e| WebError::WebView(e.to_string()))
+    ) -> bool {
+        let Some(rwh) = self.resolve_render_host_hwnd() else {
+            return false;
+        };
+        let lparam = pack_mouse_lparam(local_x, local_y);
+        // SAFETY: `rwh` was validated as a live child `HWND` (`Chrome_RenderWidgetHostHWND`);
+        // `PostMessageW` enqueues the message asynchronously without blocking or stealing focus.
+        unsafe { PostMessageW(Some(rwh), msg, WPARAM(wparam), lparam) }.is_ok()
     }
 
     /// Forwards a monitor-local mouse move event (physical pixels + button bitmask) into the DOM.
@@ -539,11 +564,9 @@ impl WebWallpaperView {
         local_y: i32,
         buttons: u8,
     ) -> Result<()> {
-        let button = if buttons != 0 { "left" } else { "none" };
-        if self
-            .dispatch_cdp_mouse_event("mouseMoved", local_x, local_y, button, buttons, 0)
-            .is_ok()
-        {
+        const MK_LBUTTON_FLAG: usize = 0x0001;
+        let wparam = if buttons != 0 { MK_LBUTTON_FLAG } else { 0 };
+        if self.post_native_mouse_message(WM_MOUSEMOVE, wparam, local_x, local_y) {
             return Ok(());
         }
         let js = format!(
@@ -556,15 +579,13 @@ impl WebWallpaperView {
 
     /// Forwards a primary mouse button press or release (plus `click` on release) into the DOM.
     pub fn forward_mouse_button(&self, local_x: i32, local_y: i32, is_down: bool) -> Result<()> {
-        let ev_type = if is_down {
-            "mousePressed"
+        const MK_LBUTTON_FLAG: usize = 0x0001;
+        let (msg, wparam) = if is_down {
+            (WM_LBUTTONDOWN, MK_LBUTTON_FLAG)
         } else {
-            "mouseReleased"
+            (WM_LBUTTONUP, 0)
         };
-        if self
-            .dispatch_cdp_mouse_event(ev_type, local_x, local_y, "left", u8::from(is_down), 1)
-            .is_ok()
-        {
+        if self.post_native_mouse_message(msg, wparam, local_x, local_y) {
             return Ok(());
         }
         let flag = if is_down { "true" } else { "false" };
@@ -577,21 +598,48 @@ impl WebWallpaperView {
     }
 }
 
-fn format_cdp_mouse_params(
-    event_type: &str,
-    local_x: i32,
-    local_y: i32,
-    dpi_scale: f32,
-    button: &str,
-    buttons: u8,
-    click_count: u8,
-) -> String {
-    let scale = f64::from(dpi_scale.max(0.5));
-    let css_x = f64::from(local_x) / scale;
-    let css_y = f64::from(local_y) / scale;
-    format!(
-        r#"{{"type":"{event_type}","x":{css_x:.2},"y":{css_y:.2},"button":"{button}","buttons":{buttons},"clickCount":{click_count}}}"#
-    )
+/// Packs client-local `(x, y)` coordinates into Win32 `WM_MOUSE*` `LPARAM` layout (`MAKELPARAM`).
+#[inline]
+fn pack_mouse_lparam(x: i32, y: i32) -> LPARAM {
+    let lo = (x as i16) as u16 as usize;
+    let hi = ((y as i16) as u16 as usize) << 16;
+    LPARAM((hi | lo) as isize)
+}
+
+fn find_chrome_render_widget_host(root: HWND) -> Option<HWND> {
+    if root.0.is_null() {
+        return None;
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut buf = [0u16; 64];
+        // SAFETY: `buf` is valid writable UTF-16 memory for `GetClassNameW`.
+        let len = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+        const TARGET: &[u8] = b"Chrome_RenderWidgetHostHWND";
+        if len == TARGET.len()
+            && buf[..len]
+                .iter()
+                .zip(TARGET.iter())
+                .all(|(&u, &b)| u == u16::from(b))
+        {
+            // SAFETY: `lparam` carries a valid `*mut HWND` pointing to `found` in the caller stack.
+            unsafe {
+                *(lparam.0 as *mut HWND) = hwnd;
+            }
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut found = HWND::default();
+    // SAFETY: `found` lives on the stack for the entire synchronous `EnumChildWindows` call.
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(root),
+            Some(enum_proc),
+            LPARAM(std::ptr::from_mut(&mut found) as isize),
+        )
+    };
+    if found.0.is_null() { None } else { Some(found) }
 }
 
 /// Resolves either a WE web wallpaper folder (with `project.json`) or a direct `.html` file
@@ -637,7 +685,7 @@ pub fn resolve_web_wallpaper_input(
 
 #[cfg(test)]
 mod tests {
-    use super::{WEB_WALLPAPER_BROWSER_ARGS, format_cdp_mouse_params};
+    use super::{WEB_WALLPAPER_BROWSER_ARGS, pack_mouse_lparam};
 
     #[test]
     fn web_wallpaper_browser_args_stay_under_webview2_length_limit() {
@@ -646,17 +694,15 @@ mod tests {
             "WEB_WALLPAPER_BROWSER_ARGS length {} risks WebView2 0x80070490",
             WEB_WALLPAPER_BROWSER_ARGS.len()
         );
+        assert!(WEB_WALLPAPER_BROWSER_ARGS.contains("SpareRendererForSitePerProcess"));
+        assert!(WEB_WALLPAPER_BROWSER_ARGS.contains("--optimize-for-size"));
+        assert!(WEB_WALLPAPER_BROWSER_ARGS.contains("--num-raster-threads=2"));
     }
 
     #[test]
-    fn cdp_mouse_params_scale_physical_pixels_to_css_coordinates() {
-        let json = format_cdp_mouse_params("mousePressed", 1500, 750, 1.5, "left", 1, 1);
-        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-        assert_eq!(parsed["type"], "mousePressed");
-        assert_eq!(parsed["x"].as_f64(), Some(1000.0));
-        assert_eq!(parsed["y"].as_f64(), Some(500.0));
-        assert_eq!(parsed["button"], "left");
-        assert_eq!(parsed["buttons"], 1);
-        assert_eq!(parsed["clickCount"], 1);
+    fn pack_mouse_lparam_matches_win32_makelparam_layout() {
+        let lp = pack_mouse_lparam(1234, 567);
+        assert_eq!((lp.0 as usize) & 0xFFFF, 1234);
+        assert_eq!(((lp.0 as usize) >> 16) & 0xFFFF, 567);
     }
 }
