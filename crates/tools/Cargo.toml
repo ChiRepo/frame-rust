@@ -17,7 +17,7 @@ frame-scene = { path = "../scene" }
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 frame-desktop-host = { path = "../desktop-host" }
 ctrlc = "3.5.4"
+frame-video = { path = "../video" }
 
 [target.'cfg(windows)'.dependencies]
-frame-video = { path = "../video" }
 frame-web = { path = "../web" }

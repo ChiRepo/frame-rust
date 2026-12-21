@@ -11,7 +11,7 @@ mod phase5;
 #[cfg(any(windows, target_os = "linux"))]
 use std::collections::HashMap;
 use std::env;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(any(windows, target_os = "linux"))]
@@ -23,7 +23,7 @@ use std::thread;
 #[cfg(any(windows, target_os = "linux"))]
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use frame_audio::OtherAudioMonitor;
 #[cfg(any(windows, target_os = "linux"))]
 use frame_desktop_host::{
@@ -41,9 +41,9 @@ use frame_render::{
     AnimatedColorPipeline, Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile,
     GraphicsBackendPreference, MonitorSurface,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use frame_scene::WallpaperProject;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use frame_video::{MpvLibrary, MpvRenderBackend, VideoPlayer, VideoPlayerConfig, VideoScaleMode};
 
 fn main() -> ExitCode {
@@ -76,7 +76,7 @@ fn main() -> ExitCode {
         "bench-wgpu-24h2" => cmd_bench_wgpu_24h2(),
         #[cfg(any(windows, target_os = "linux"))]
         "run-color" => cmd_run_color(&args[1..]),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         "run-video" => cmd_run_video(&args[1..]),
         #[cfg(windows)]
         "bench-video" => cmd_bench_video(&args[1..]),
@@ -110,10 +110,10 @@ fn main() -> ExitCode {
             "{cmd} is unsupported on this platform; only headless commands are available"
         )),
         #[cfg(target_os = "linux")]
-        "probe-desktop" | "test-gdi-embed" | "bench-wgpu-24h2" | "run-video" | "bench-video"
-        | "run-web" | "test-web-shim" | "probe-audio" | "run-app" | "run-wallpaper" => Err(
-            format!("{cmd} is unsupported on this platform; only headless commands are available"),
-        ),
+        "probe-desktop" | "test-gdi-embed" | "bench-wgpu-24h2" | "bench-video" | "run-web"
+        | "test-web-shim" | "probe-audio" | "run-app" | "run-wallpaper" => Err(format!(
+            "{cmd} is unsupported on this platform; only headless commands are available"
+        )),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -725,7 +725,7 @@ pub(crate) fn build_pause_policy(
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn resolve_video_input(raw_path: &str) -> Result<(PathBuf, Option<String>), String> {
     let path = Path::new(raw_path);
     if path.is_dir() {
@@ -782,7 +782,7 @@ fn resolve_video_input(raw_path: &str) -> Result<(PathBuf, Option<String>), Stri
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let input = args
         .first()
@@ -850,7 +850,9 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     };
     let watch_other_audio = !muted && !synthetic && saved_settings.mute_on_other_audio;
 
+    #[cfg(windows)]
     let force_builtin_media = has_flag(flag_args, "--builtin-media");
+    #[cfg(windows)]
     let mpv_lib = if force_builtin_media || frame_web::is_image_media_path(&media_path) {
         None
     } else {
@@ -858,6 +860,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     };
     let ready_event = parse_str_flag(flag_args, "--ready-event").map(str::to_string);
     let span_all = has_flag(flag_args, "--span");
+    #[cfg(windows)]
     let Some(mpv_lib) = mpv_lib else {
         return run_media_with_builtin_webview(
             &media_path,
@@ -876,6 +879,9 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             max_seconds,
         );
     };
+    // Linux has no WebView2 media path: libmpv plays videos, GIFs and still images.
+    #[cfg(target_os = "linux")]
+    let mpv_lib = MpvLibrary::load(mpv_dll).map_err(|e| e.to_string())?;
     let stop = install_ctrlc_flag()?;
 
     let mut host = DesktopHost::new(DesktopHostConfig {
@@ -901,8 +907,14 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
 
     let mut players: HashMap<String, VideoPlayer> = HashMap::new();
     for win in host.windows() {
-        let player = VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), player_cfg.clone())
-            .map_err(|e| e.to_string())?;
+        let player = VideoPlayer::attach_to_window(
+            &mpv_lib,
+            win,
+            win.monitor().bounds.width(),
+            win.monitor().bounds.height(),
+            player_cfg.clone(),
+        )
+        .map_err(|e| e.to_string())?;
         player.load_file(&media_path).map_err(|e| e.to_string())?;
         players.insert(win.monitor().device_name.clone(), player);
     }
@@ -956,15 +968,30 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             for removed in &events.topology_diff.removed {
                 players.remove(removed);
             }
+            for updated in &events.topology_diff.updated {
+                if let (Some(player), Some(win)) = (
+                    players.get(&updated.device_name),
+                    host.windows()
+                        .iter()
+                        .find(|w| w.monitor().device_name == updated.device_name),
+                ) {
+                    player.resize(win.monitor().bounds.width(), win.monitor().bounds.height());
+                }
+            }
             for added in &events.topology_diff.added {
                 if let Some(win) = host
                     .windows()
                     .iter()
                     .find(|w| w.monitor().device_name == added.device_name)
                 {
-                    let player =
-                        VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), player_cfg.clone())
-                            .map_err(|e| e.to_string())?;
+                    let player = VideoPlayer::attach_to_window(
+                        &mpv_lib,
+                        win,
+                        win.monitor().bounds.width(),
+                        win.monitor().bounds.height(),
+                        player_cfg.clone(),
+                    )
+                    .map_err(|e| e.to_string())?;
                     player.load_file(&media_path).map_err(|e| e.to_string())?;
                     players.insert(added.device_name.clone(), player);
                 }
@@ -1421,9 +1448,10 @@ fn print_help() {
           run-color [--fps N] [--seconds N] [--monitor NAME] [--no-pause]
           run-scene <scene-dir-or-pkg> [--fps N] [--seconds N] [--we-assets <path>] [--no-pause] [--high-perf] [--mute] [--volume 0..100]
           run-live2d <model3-or-dir> [--fps N] [--seconds N] [--high-perf] [--no-pause] [--no-tray]
+          run-video <video-gif-image-or-project-dir> [--seconds N] [--monitor NAME] [--backend software] [--mute]
         Unsupported commands:
-          probe-desktop, test-gdi-embed, bench-wgpu-24h2, run-video, bench-video,
-          run-web, test-web-shim, probe-audio, run-app, run-wallpaper"
+          probe-desktop, test-gdi-embed, bench-wgpu-24h2, bench-video, run-web,
+          test-web-shim, probe-audio, run-app, run-wallpaper"
     );
 }
 

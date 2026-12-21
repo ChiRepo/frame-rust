@@ -229,7 +229,6 @@ fn linux_headless_reports_unsupported_and_invalid_commands() {
         "probe-desktop",
         "test-gdi-embed",
         "bench-wgpu-24h2",
-        "run-video",
         "bench-video",
         "run-web",
         "test-web-shim",

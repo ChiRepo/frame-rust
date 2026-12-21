@@ -106,17 +106,18 @@ Workshop library. Explicit asset and library directory overrides are retained.
 
 ## Desktop wallpapers on GNOME
 
-On GNOME (Wayland), `frame-tools run-scene`, `run-color` and `run-live2d` place
-wallpaper windows behind the desktop through a Wayland desktop host and a small
-GNOME Shell extension. Install the extension and see the supported GNOME versions
+On GNOME (Wayland), `frame-tools run-scene`, `run-color`, `run-live2d` and
+`run-video` place wallpaper windows behind the desktop through a Wayland desktop
+host and a small GNOME Shell extension. `run-video` plays videos, GIFs and still
+images through the system `libmpv.so.2` (Ubuntu package `libmpv2`) on EGL. Install the extension and see the supported GNOME versions
 in [docs/linux/GNOME.md](linux/GNOME.md). Other desktop commands remain unsupported.
 
 ## Limitations
 
-- On GNOME, scene/Live2D/color wallpapers run through the desktop host above.
+- On GNOME, scene/Live2D/color/video wallpapers run through the desktop host above.
   WebView, tray, input forwarding, pause policies and application embedding
   are unsupported, as is desktop hosting on other Linux compositors.
-- Native libmpv playback and embedded MP4 scene textures are unsupported.
+- Embedded MP4 scene textures are unsupported.
 - WASAPI loopback capture, other-application audio detection and SMTC media
   metadata are unsupported. FFT processing and scene sound decoding remain
   available; physical Linux audio output is not part of this compatibility slice.
