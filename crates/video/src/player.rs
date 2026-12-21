@@ -305,7 +305,10 @@ impl VideoPlayer {
                 ("demuxer-max-bytes", "32MiB"),
                 ("demuxer-max-back-bytes", "8MiB"),
                 ("demuxer-readahead-secs", "20"),
-                ("demuxer-lavf-o", "protocol_whitelist=https,tls,tcp,hls"),
+                (
+                    "demuxer-lavf-o",
+                    "protocol_whitelist=https,tls,tcp,hls,crypto",
+                ),
                 (
                     "stream-lavf-o",
                     "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
@@ -375,6 +378,20 @@ impl VideoPlayer {
         }
         let path_str = path.to_string_lossy();
         self.handle.command(&["loadfile", &path_str, "replace"])
+    }
+
+    /// Sets the HTTP `User-Agent` header used for subsequent stream loads (sanitized to strip
+    /// CR/LF control characters).
+    pub fn set_user_agent(&self, user_agent: &str) -> Result<()> {
+        let clean: String = user_agent
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        self.handle.set_property_string("user-agent", &clean)
     }
 
     /// Loads and starts playing a validated remote `https://` video stream URL.
