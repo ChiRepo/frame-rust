@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::assets::SceneAssetSource;
 use crate::context::GpuContext;
-use crate::texture::GpuTexture;
+use crate::texture::{GpuTexture, normalize_texture_cache_key};
 use crate::we_shader::{ReflectedUniform, translate_we_shader_pair};
 
 /// Instanced WGSL shader rendering rotated `sprite` billboards and velocity-stretched `spritetrail` quads.
@@ -398,6 +398,35 @@ struct ParticleCustomShader {
     vertex_buffer: wgpu::Buffer,
 }
 
+/// Loads a particle texture through the scene's shared `tex_cache`, keyed by canonical
+/// resolved asset path so duplicate references across particle systems and image layers
+/// never upload redundant copies to VRAM.
+fn load_or_cache_particle_texture(
+    gpu: &GpuContext,
+    assets: &SceneAssetSource,
+    tex_ref: &str,
+    tex_cache: &mut std::collections::HashMap<String, Arc<GpuTexture>>,
+    max_uncompressed_dim: Option<u32>,
+) -> Option<Arc<GpuTexture>> {
+    if let Some(cached) = tex_cache.get(tex_ref) {
+        return Some(Arc::clone(cached));
+    }
+    let (resolved, bytes) = assets.read_texture_bytes(tex_ref)?;
+    let canonical = normalize_texture_cache_key(&resolved);
+    if let Some(cached) = tex_cache.get(&canonical) {
+        let arc = Arc::clone(cached);
+        tex_cache.insert(tex_ref.to_string(), Arc::clone(&arc));
+        return Some(arc);
+    }
+    let tf = TexFile::from_bytes(&bytes).ok()?;
+    let gpu_tex =
+        GpuTexture::from_tex_file_capped(gpu, &tf, &resolved, max_uncompressed_dim).ok()?;
+    let arc = Arc::new(gpu_tex);
+    tex_cache.insert(canonical, Arc::clone(&arc));
+    tex_cache.insert(tex_ref.to_string(), Arc::clone(&arc));
+    Some(arc)
+}
+
 impl ParticleCustomShader {
     #[allow(clippy::too_many_arguments)]
     fn try_compile(
@@ -408,6 +437,8 @@ impl ParticleCustomShader {
         user_props: &BTreeMap<String, Value>,
         primary_tex: &Arc<GpuTexture>,
         fallback_white: &Arc<GpuTexture>,
+        tex_cache: &mut std::collections::HashMap<String, Arc<GpuTexture>>,
+        max_uncompressed_dim: Option<u32>,
         has_spritesheet: bool,
         is_trail: bool,
         max_count: usize,
@@ -451,17 +482,19 @@ impl ParticleCustomShader {
             return None;
         }
 
-        // Resolve additional textures beyond slot 0 if declared.
+        // Resolve additional textures beyond slot 0 through the shared scene texture cache.
         let mut textures: Vec<Arc<GpuTexture>> = vec![Arc::clone(primary_tex)];
         for extra in mat_pass.textures.iter().skip(1) {
             let tex = extra
                 .as_deref()
-                .and_then(|tref| assets.read_texture_bytes(tref))
-                .and_then(|(resolved, bytes)| {
-                    let tf = TexFile::from_bytes(&bytes).ok()?;
-                    Some(Arc::new(
-                        GpuTexture::from_tex_file(gpu, &tf, &resolved).ok()?,
-                    ))
+                .and_then(|tref| {
+                    load_or_cache_particle_texture(
+                        gpu,
+                        assets,
+                        tref,
+                        tex_cache,
+                        max_uncompressed_dim,
+                    )
                 })
                 .unwrap_or_else(|| Arc::clone(fallback_white));
             textures.push(tex);
@@ -1040,6 +1073,8 @@ impl ParticleLayer {
         depth_stencil: Option<wgpu::DepthStencilState>,
         fallback_white: &Arc<GpuTexture>,
         fallback_particle: &Arc<GpuTexture>,
+        tex_cache: &mut std::collections::HashMap<String, Arc<GpuTexture>>,
+        max_uncompressed_dim: Option<u32>,
         refract_bg_rt: Option<&Arc<GpuTexture>>,
         density_scale: f32,
         seed: u64,
@@ -1066,6 +1101,8 @@ impl ParticleLayer {
             depth_stencil,
             fallback_white,
             fallback_particle,
+            tex_cache,
+            max_uncompressed_dim,
             refract_bg_rt,
             density_scale,
             seed,
@@ -1096,6 +1133,8 @@ impl ParticleLayer {
         depth_stencil: Option<wgpu::DepthStencilState>,
         fallback_white: &Arc<GpuTexture>,
         fallback_particle: &Arc<GpuTexture>,
+        tex_cache: &mut std::collections::HashMap<String, Arc<GpuTexture>>,
+        max_uncompressed_dim: Option<u32>,
         refract_bg_rt: Option<&Arc<GpuTexture>>,
         density_scale: f32,
         seed: u64,
@@ -1163,8 +1202,8 @@ impl ParticleLayer {
             .textures
             .first()
             .and_then(|t| t.as_deref())
-            .and_then(|tref| assets.read_texture_bytes(tref))
-            .and_then(|(resolved, bytes)| {
+            .and_then(|tref| {
+                let (resolved, bytes) = assets.read_texture_bytes(tref)?;
                 let tf = TexFile::from_bytes(&bytes).ok()?;
                 if let Some(sheet) = &tf.spritesheet {
                     let tw = tf.header.texture_width.max(1) as f32;
@@ -1178,9 +1217,21 @@ impl ParticleLayer {
                         sprite_uv_frames.push(sprite_frame_to_uv_rect(f, tw, th));
                     }
                 }
-                let gpu_tex = GpuTexture::from_tex_file(gpu, &tf, &resolved).ok()?;
+                let canonical = normalize_texture_cache_key(&resolved);
+                if let Some(cached) = tex_cache.get(&canonical) {
+                    uploaded_bc = cached.is_bc_compressed;
+                    let arc = Arc::clone(cached);
+                    tex_cache.insert(tref.to_string(), Arc::clone(&arc));
+                    return Some(arc);
+                }
+                let gpu_tex =
+                    GpuTexture::from_tex_file_capped(gpu, &tf, &resolved, max_uncompressed_dim)
+                        .ok()?;
                 uploaded_bc = gpu_tex.is_bc_compressed;
-                Some(Arc::new(gpu_tex))
+                let arc = Arc::new(gpu_tex);
+                tex_cache.insert(canonical, Arc::clone(&arc));
+                tex_cache.insert(tref.to_string(), Arc::clone(&arc));
+                Some(arc)
             })
             .unwrap_or_else(|| Arc::clone(fallback_particle));
 
@@ -1238,16 +1289,20 @@ impl ParticleLayer {
                 .textures
                 .get(1)
                 .and_then(|t| t.as_deref())
-                .and_then(|tref| assets.read_texture_bytes(tref))
-                .and_then(|(resolved, bytes)| {
-                    let tf = TexFile::from_bytes(&bytes).ok()?;
-                    let gpu_tex = GpuTexture::from_tex_file(gpu, &tf, &resolved).ok()?;
-                    normal_mode = if gpu_tex.format == wgpu::TextureFormat::Rg8Unorm {
+                .and_then(|tref| {
+                    let arc = load_or_cache_particle_texture(
+                        gpu,
+                        assets,
+                        tref,
+                        tex_cache,
+                        max_uncompressed_dim,
+                    )?;
+                    normal_mode = if arc.format == wgpu::TextureFormat::Rg8Unorm {
                         1.0
                     } else {
                         2.0
                     };
-                    Some(Arc::new(gpu_tex))
+                    Some(arc)
                 })
         } else {
             None
@@ -1415,6 +1470,8 @@ impl ParticleLayer {
             user_props,
             &texture,
             fallback_white,
+            tex_cache,
+            max_uncompressed_dim,
             !sprite_uv_frames.is_empty(),
             matches!(
                 renderer_kind,
@@ -1525,6 +1582,8 @@ impl ParticleLayer {
                     depth_stencil.clone(),
                     fallback_white,
                     fallback_particle,
+                    tex_cache,
+                    max_uncompressed_dim,
                     refract_bg_rt,
                     density_scale,
                     c_seed,

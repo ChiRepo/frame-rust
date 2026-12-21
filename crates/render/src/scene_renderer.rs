@@ -2571,6 +2571,8 @@ impl SceneRenderer {
                     make_depth_stencil(has_depth, false, wgpu::CompareFunction::LessEqual),
                     &fallback_white,
                     &fallback_particle,
+                    &mut tex_cache,
+                    max_uncompressed_tex_dim,
                     refract_bg_rt.as_ref(),
                     particle_density_scale,
                     seed,
@@ -4031,9 +4033,8 @@ impl SceneRenderer {
             apply_layer_mutations(&nodes, &mut [], &init_muts);
         }
 
-        // Flush all texture/buffer uploads and wait once so `wgpu` reclaims load-time staging buffers.
-        gpu.queue().submit(std::iter::empty());
-        let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
+        // Flush any remaining texture/buffer uploads and wait once so `wgpu` reclaims load-time staging buffers.
+        gpu.flush_uploads();
 
         // Only allocate `scene_blit` if `scene_rt` is active AND no trailing fullscreen compose
         // pass wrote directly to `PassTarget::FinalSwapchain`.
@@ -7183,6 +7184,8 @@ fn load_dynamic_asset_template(
             make_depth_stencil(has_depth, false, wgpu::CompareFunction::LessEqual),
             fallback_white,
             fallback_particle,
+            tex_cache,
+            max_uncompressed_tex_dim,
             None,
             1.0,
             777,
@@ -9900,14 +9903,23 @@ fn preload_scene_textures_parallel(
     }
 
     // Read raw compressed bytes sequentially from `SceneAssetSource` (fast memory/file I/O),
-    // then fan out CPU-heavy LZ4/PNG/JPEG/WebP decode + resize + GPU upload across cores.
-    let jobs: Vec<(String, String, Vec<u8>)> = refs
-        .into_iter()
-        .filter_map(|tex_ref| {
-            let (resolved, bytes) = assets.read_texture_bytes(&tex_ref)?;
-            Some((tex_ref, resolved, bytes))
-        })
-        .collect();
+    // deduplicating by canonical resolved asset path so differently spelled refs to the same
+    // file (e.g. with/without `.tex`) are decoded and uploaded to VRAM only once.
+    let mut job_idx_by_resolved: HashMap<String, usize> = HashMap::new();
+    let mut jobs: Vec<(Vec<String>, String, String, Vec<u8>)> = Vec::new();
+    for tex_ref in refs {
+        let Some((resolved, bytes)) = assets.read_texture_bytes(&tex_ref) else {
+            continue;
+        };
+        let canonical = crate::texture::normalize_texture_cache_key(&resolved);
+        if let Some(&existing_idx) = job_idx_by_resolved.get(&canonical) {
+            jobs[existing_idx].0.push(tex_ref);
+        } else {
+            let idx = jobs.len();
+            job_idx_by_resolved.insert(canonical.clone(), idx);
+            jobs.push((vec![tex_ref], canonical, resolved, bytes));
+        }
+    }
     if jobs.len() < 2 {
         return;
     }
@@ -9917,8 +9929,9 @@ fn preload_scene_textures_parallel(
         .unwrap_or(4)
         .min(8)
         .min(jobs.len());
+    type PreloadedTex = (Vec<String>, String, Arc<GpuTexture>);
     let next_idx = std::sync::atomic::AtomicUsize::new(0);
-    let results: std::sync::Mutex<Vec<(String, Arc<GpuTexture>)>> =
+    let results: std::sync::Mutex<Vec<PreloadedTex>> =
         std::sync::Mutex::new(Vec::with_capacity(jobs.len()));
 
     std::thread::scope(|scope| {
@@ -9929,7 +9942,7 @@ fn preload_scene_textures_parallel(
                     if i >= jobs.len() {
                         break;
                     }
-                    let (ref tex_ref, ref resolved, ref bytes) = jobs[i];
+                    let (ref aliases, ref canonical, ref resolved, ref bytes) = jobs[i];
                     let Ok(tf) = TexFile::from_bytes(bytes) else {
                         continue;
                     };
@@ -9945,7 +9958,7 @@ fn preload_scene_textures_parallel(
                         GpuTexture::from_tex_file_capped(gpu, &tf, resolved, max_uncompressed_dim)
                         && let Ok(mut guard) = results.lock()
                     {
-                        guard.push((tex_ref.clone(), Arc::new(gpu_tex)));
+                        guard.push((aliases.clone(), canonical.clone(), Arc::new(gpu_tex)));
                     }
                 }
             });
@@ -9953,13 +9966,16 @@ fn preload_scene_textures_parallel(
     });
 
     if let Ok(decoded) = results.into_inner() {
-        for (tex_ref, arc) in decoded {
+        for (aliases, canonical, arc) in decoded {
             if arc.is_bc_compressed {
                 stats.bc_textures += 1;
             } else {
                 stats.uncompressed_textures += 1;
             }
-            tex_cache.insert(tex_ref, arc);
+            tex_cache.insert(canonical, Arc::clone(&arc));
+            for tex_ref in aliases {
+                tex_cache.insert(tex_ref, Arc::clone(&arc));
+            }
         }
     }
 }
@@ -9976,6 +9992,12 @@ fn try_load_or_cache_texture(
         return Some(Arc::clone(cached));
     }
     let (resolved_path, bytes) = assets.read_texture_bytes(tex_ref)?;
+    let canonical_key = crate::texture::normalize_texture_cache_key(&resolved_path);
+    if let Some(cached) = tex_cache.get(&canonical_key) {
+        let arc = Arc::clone(cached);
+        tex_cache.insert(tex_ref.to_string(), Arc::clone(&arc));
+        return Some(arc);
+    }
     let tf = match TexFile::from_bytes(&bytes) {
         Ok(tf) => tf,
         Err(err) => {
@@ -9993,6 +10015,7 @@ fn try_load_or_cache_texture(
             Ok((player, gpu_tex)) => {
                 stats.uncompressed_textures += 1;
                 let arc = Arc::new(gpu_tex);
+                tex_cache.insert(canonical_key, Arc::clone(&arc));
                 tex_cache.insert(tex_ref.to_string(), Arc::clone(&arc));
                 stats.video_textures.push((Arc::clone(&arc), player));
                 return Some(arc);
@@ -10019,6 +10042,7 @@ fn try_load_or_cache_texture(
                 stats.uncompressed_textures += 1;
             }
             let arc = Arc::new(gpu_tex);
+            tex_cache.insert(canonical_key, Arc::clone(&arc));
             tex_cache.insert(tex_ref.to_string(), Arc::clone(&arc));
             Some(arc)
         }

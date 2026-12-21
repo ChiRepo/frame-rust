@@ -558,7 +558,9 @@ fn upload_raw_2d_mips(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
+    let mut staged_bytes: usize = 0;
     for (lvl, &(mw, mh, data, bytes_per_row, rows_per_image)) in levels.iter().enumerate() {
+        staged_bytes = staged_bytes.saturating_add(data.len());
         gpu.queue().write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -579,6 +581,7 @@ fn upload_raw_2d_mips(
             },
         );
     }
+    gpu.record_texture_upload_bytes(staged_bytes);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let sampler = create_sampler(gpu.device(), tex_flags, label);
     let uv_scale = [
@@ -596,6 +599,16 @@ fn upload_raw_2d_mips(
         format,
         we_format_id,
     }
+}
+
+/// Normalizes a texture reference or resolved asset path into a canonical cache key
+/// so references differing only by slash direction, leading `/`, or ASCII case share one GPU texture.
+#[must_use]
+pub(crate) fn normalize_texture_cache_key(path: &str) -> String {
+    path.trim()
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
 }
 
 fn create_sampler(device: &wgpu::Device, tex_flags: u32, label: &str) -> wgpu::Sampler {
@@ -651,5 +664,18 @@ mod tests {
             assert!(!uploaded.is_bc_compressed);
             assert_eq!(uploaded.format, wgpu::TextureFormat::Rgba8Unorm);
         }
+        gpu.flush_uploads();
+    }
+
+    #[test]
+    fn texture_cache_key_normalizes_slashes_case_and_leading_slash() {
+        assert_eq!(
+            normalize_texture_cache_key(" /Materials\\Effects\\Noise.TEX "),
+            "materials/effects/noise.tex"
+        );
+        assert_eq!(
+            normalize_texture_cache_key("materials/effects/noise.tex"),
+            "materials/effects/noise.tex"
+        );
     }
 }
