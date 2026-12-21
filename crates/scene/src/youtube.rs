@@ -470,12 +470,22 @@ mod tests {
         assert!(!is_safe_absolute_local_path(Path::new(
             r"\\?\GLOBALROOT\Device\HarddiskVolume1\yt-dlp.exe"
         )));
-        assert!(is_safe_absolute_local_path(Path::new(
-            r"C:\Tools\yt-dlp.exe"
-        )));
-        assert!(is_safe_absolute_local_path(Path::new(
-            r"\\?\C:\Tools\yt-dlp.exe"
-        )));
+        #[cfg(windows)]
+        {
+            assert!(is_safe_absolute_local_path(Path::new(
+                r"C:\Tools\yt-dlp.exe"
+            )));
+            assert!(is_safe_absolute_local_path(Path::new(
+                r"\\?\C:\Tools\yt-dlp.exe"
+            )));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(is_safe_absolute_local_path(Path::new("/usr/bin/yt-dlp")));
+            assert!(!is_safe_absolute_local_path(Path::new(
+                "/usr/bin/../bin/yt-dlp"
+            )));
+        }
     }
 
     #[test]
