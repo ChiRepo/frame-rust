@@ -91,6 +91,27 @@ fn web_wallpaper_data_dir() -> PathBuf {
     base.join("frame-rust").join("webview-wallpaper")
 }
 
+/// Compact WebView2 browser arguments for web wallpapers.
+///
+/// Must stay strictly under 520 characters (WebView2 Runtime 159+ rejects
+/// `AdditionalBrowserArguments` above ~600 chars with `HRESULT(0x80070490)`), and must remain
+/// 100% identical across all web wallpapers so shared `webview-wallpaper` profiles never hit
+/// `HRESULT(0x8007139F)` (`ERROR_INVALID_STATE`).
+const WEB_WALLPAPER_BROWSER_ARGS: &str = "\
+--autoplay-policy=no-user-gesture-required \
+--disable-features=msWebOOUI,Translate,OptimizationHints,MediaRouter,BackForwardCache,Prerender2 \
+--no-first-run \
+--disable-background-networking \
+--disable-sync \
+--disable-extensions \
+--renderer-process-limit=1 \
+--js-flags=--max-old-space-size=128 \
+--force-gpu-mem-available-mb=192 \
+--disk-cache-size=16777216 \
+--disable-background-timer-throttling \
+--disable-renderer-backgrounding \
+--disable-backgrounding-occluded-windows";
+
 impl WebWallpaperView {
     /// Builds and attaches a child WebView2 instance to `parent_window` (e.g. `WallpaperWindow`).
     pub fn build_for_window<W: HasWindowHandle>(
@@ -137,31 +158,7 @@ impl WebWallpaperView {
         let data_dir = web_wallpaper_data_dir();
         let _ = std::fs::create_dir_all(&data_dir);
 
-        // Keep `browser_args` 100% identical across all web wallpapers (never toggle `--mute-audio`
-        // here; muting is handled at runtime in the preload shim) so WebView2 never rejects a shared
-        // `webview-wallpaper` profile with `HRESULT(0x8007139F)` (`ERROR_INVALID_STATE`).
-        const BROWSER_ARGS: &str = "\
-            --autoplay-policy=no-user-gesture-required \
-            --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,BackForwardCache,Prerender2,PaintHolding,SpareRendererForSitePerProcess,LensOverlay,msEdgeSidebarV2,msEdgeMiniMenu,msEdgeWorkspaces,msEdgeShopping \
-            --no-first-run \
-            --no-default-browser-check \
-            --disable-domain-reliability \
-            --disable-client-side-phishing-detection \
-            --disable-breakpad \
-            --disable-background-networking \
-            --disable-component-update \
-            --disable-sync \
-            --disable-default-apps \
-            --disable-extensions \
-            --disable-speech-api \
-            --renderer-process-limit=1 \
-            --num-raster-threads=2 \
-            --js-flags=--max-old-space-size=128,--optimize-for-size \
-            --force-gpu-mem-available-mb=192 \
-            --disk-cache-size=16777216 \
-            --disable-background-timer-throttling \
-            --disable-renderer-backgrounding \
-            --disable-backgrounding-occluded-windows";
+        let browser_args = WEB_WALLPAPER_BROWSER_ARGS;
 
         // Retry briefly if a retiring overlap-hotswap worker is still releasing the WebView2
         // environment lock (`0x8007139F` / `ERROR_INVALID_STATE`).
@@ -183,7 +180,7 @@ impl WebWallpaperView {
                 .with_browser_accelerator_keys(config.devtools)
                 .with_https_scheme(true)
                 .with_initialization_script(&preload_js)
-                .with_additional_browser_args(BROWSER_ARGS)
+                .with_additional_browser_args(browser_args)
                 .with_custom_protocol(WALLPAPER_PROTOCOL_SCHEME.to_string(), move |_wv_id, req| {
                     serve_local_asset(&root_for_protocol, &req)
                 })
@@ -479,10 +476,31 @@ impl WebWallpaperView {
             .map_err(|e| WebError::WebView(e.to_string()))
     }
 
-    /// Forwards a monitor-local mouse move event into the DOM for interactive wallpapers.
+    /// Forwards a monitor-local mouse move event (physical pixels + button bitmask) into the DOM.
     pub fn forward_mouse_move(&self, local_x: i32, local_y: i32) -> Result<()> {
+        self.forward_mouse_move_with_buttons(local_x, local_y, 0)
+    }
+
+    /// Forwards a monitor-local mouse move event with active button state (`1` = primary button held).
+    pub fn forward_mouse_move_with_buttons(
+        &self,
+        local_x: i32,
+        local_y: i32,
+        buttons: u8,
+    ) -> Result<()> {
         let js = format!(
-            "window.__frameBridge && window.__frameBridge.dispatchMouseMove({local_x}, {local_y});"
+            "window.__frameBridge && window.__frameBridge.dispatchMouseMove({local_x}, {local_y}, {buttons});"
+        );
+        self.webview
+            .evaluate_script(&js)
+            .map_err(|e| WebError::WebView(e.to_string()))
+    }
+
+    /// Forwards a primary mouse button press or release (plus `click` on release) into the DOM.
+    pub fn forward_mouse_button(&self, local_x: i32, local_y: i32, is_down: bool) -> Result<()> {
+        let flag = if is_down { "true" } else { "false" };
+        let js = format!(
+            "window.__frameBridge && window.__frameBridge.dispatchMouseButton({local_x}, {local_y}, {flag});"
         );
         self.webview
             .evaluate_script(&js)
@@ -529,4 +547,18 @@ pub fn resolve_web_wallpaper_input(
     }
 
     Err(WebError::EntryNotFound(input.to_path_buf()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WEB_WALLPAPER_BROWSER_ARGS;
+
+    #[test]
+    fn web_wallpaper_browser_args_stay_under_webview2_length_limit() {
+        assert!(
+            WEB_WALLPAPER_BROWSER_ARGS.len() < 520,
+            "WEB_WALLPAPER_BROWSER_ARGS length {} risks WebView2 0x80070490",
+            WEB_WALLPAPER_BROWSER_ARGS.len()
+        );
+    }
 }

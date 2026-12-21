@@ -133,6 +133,21 @@ impl Drop for UiSession {
     }
 }
 
+/// Compact WebView2 browser arguments kept strictly under 520 characters to stay well below
+/// WebView2 Runtime 159+'s ~600-character `AdditionalBrowserArguments` limit (`0x80070490`).
+const UI_BROWSER_ARGS: &str = "\
+--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter,BackForwardCache,Prerender2,LensOverlay,msEdgeSidebarV2,msEdgeMiniMenu \
+--no-first-run \
+--disable-background-networking \
+--disable-component-update \
+--disable-sync \
+--disable-extensions \
+--renderer-process-limit=1 \
+--num-raster-threads=2 \
+--js-flags=--max-old-space-size=128 \
+--force-gpu-mem-available-mb=256 \
+--disk-cache-size=16777216";
+
 impl UiSession {
     fn open(
         previews: PreviewRegistry,
@@ -150,24 +165,7 @@ impl UiSession {
         let _ = std::fs::create_dir_all(&data_dir);
         let mut web_context = WebContext::new(Some(data_dir));
 
-        let ui_browser_args = "\
-            --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,BackForwardCache,Prerender2,PaintHolding,SpareRendererForSitePerProcess,LensOverlay,msEdgeSidebarV2,msEdgeMiniMenu,msEdgeWorkspaces,msEdgeShopping \
-            --no-first-run \
-            --no-default-browser-check \
-            --disable-domain-reliability \
-            --disable-client-side-phishing-detection \
-            --disable-breakpad \
-            --disable-background-networking \
-            --disable-component-update \
-            --disable-sync \
-            --disable-default-apps \
-            --disable-extensions \
-            --disable-speech-api \
-            --renderer-process-limit=1 \
-            --num-raster-threads=2 \
-            --js-flags=--max-old-space-size=128,--optimize-for-size \
-            --force-gpu-mem-available-mb=256 \
-            --disk-cache-size=16777216";
+        let ui_browser_args = UI_BROWSER_ARGS;
 
         let drag_active = Arc::new(AtomicBool::new(false));
         let drag_dirty = Arc::new(AtomicBool::new(false));
@@ -2218,5 +2216,19 @@ impl UiApp {
                 message: format!("Switched to {next_title}"),
             }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UI_BROWSER_ARGS;
+
+    #[test]
+    fn ui_browser_args_stay_under_webview2_length_limit() {
+        assert!(
+            UI_BROWSER_ARGS.len() < 520,
+            "UI_BROWSER_ARGS length {} risks WebView2 0x80070490",
+            UI_BROWSER_ARGS.len()
+        );
     }
 }

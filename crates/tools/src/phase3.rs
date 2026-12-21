@@ -374,7 +374,9 @@ fn run_web_event_loop(
     let mut media_rev = 0u64;
     let mut timeline_rev = 0u64;
     let mut sent_silent_audio = true;
-    let mut last_cursor_sent: Option<(String, i32, i32)> = None;
+    let mut last_cursor_sent: Option<(String, i32, i32, u8)> = None;
+    let mut prev_lbutton_down = false;
+    let mut active_drag_monitor: Option<String> = None;
     let mut was_all_paused = false;
     let mut did_post_load_trim = false;
 
@@ -508,29 +510,64 @@ fn run_web_event_loop(
         next_tick = (next_tick + tick_interval).max(now);
 
         if let Some(cursor) = host.sample_cursor_now()
-            && cursor.over_desktop
             && let Some(view) = views.get(&cursor.monitor_device)
             && !view.is_paused()
         {
-            let unchanged = last_cursor_sent.as_ref().is_some_and(|(m, x, y)| {
-                *x == cursor.local_px.0 && *y == cursor.local_px.1 && m == &cursor.monitor_device
+            let (lbutton_down, lbutton_pressed) = frame_desktop_host::poll_left_mouse_button();
+            let pressed_down = cursor.over_desktop
+                && ((lbutton_down && !prev_lbutton_down)
+                    || (!prev_lbutton_down && lbutton_pressed));
+            let released_up = !lbutton_down && prev_lbutton_down;
+
+            if pressed_down {
+                active_drag_monitor = Some(cursor.monitor_device.clone());
+                let _ = view.forward_mouse_button(cursor.local_px.0, cursor.local_px.1, true);
+            }
+
+            let buttons = u8::from(active_drag_monitor.is_some() && lbutton_down);
+            let unchanged = last_cursor_sent.as_ref().is_some_and(|(m, x, y, b)| {
+                *x == cursor.local_px.0
+                    && *y == cursor.local_px.1
+                    && *b == buttons
+                    && m == &cursor.monitor_device
             });
             if !unchanged {
-                let _ = view.forward_mouse_move(cursor.local_px.0, cursor.local_px.1);
-                if let Some((m, x, y)) = last_cursor_sent.as_mut() {
+                let _ = view.forward_mouse_move_with_buttons(
+                    cursor.local_px.0,
+                    cursor.local_px.1,
+                    buttons,
+                );
+                if let Some((m, x, y, b)) = last_cursor_sent.as_mut() {
                     if m != &cursor.monitor_device {
                         m.clone_from(&cursor.monitor_device);
                     }
                     *x = cursor.local_px.0;
                     *y = cursor.local_px.1;
+                    *b = buttons;
                 } else {
                     last_cursor_sent = Some((
                         cursor.monitor_device.clone(),
                         cursor.local_px.0,
                         cursor.local_px.1,
+                        buttons,
                     ));
                 }
             }
+
+            if released_up
+                && let Some(drag_mon) = active_drag_monitor.take()
+                && let Some(drag_view) = views.get(&drag_mon)
+                && !drag_view.is_paused()
+            {
+                let _ = drag_view.forward_mouse_button(cursor.local_px.0, cursor.local_px.1, false);
+            }
+            prev_lbutton_down = lbutton_down;
+        } else {
+            let (lbutton_down, _) = frame_desktop_host::poll_left_mouse_button();
+            if !lbutton_down {
+                active_drag_monitor = None;
+            }
+            prev_lbutton_down = lbutton_down;
         }
 
         if let Some(ref audio) = audio_capture
