@@ -2,8 +2,11 @@
 //! Wallpaper Engine's 128-band stereo audio array format.
 
 pub mod fft;
+#[cfg_attr(not(windows), path = "media_unsupported.rs")]
 pub mod media;
+mod media_types;
 pub mod sound;
+#[cfg_attr(not(windows), path = "wasapi_unsupported.rs")]
 pub mod wasapi;
 
 pub use fft::{AudioSpectrumSnapshot, BANDS_PER_CHANNEL, FFT_SIZE, SpectrumAnalyzer};

@@ -2,12 +2,17 @@
 //! LGPL-2.1 `libmpv` (`libmpv-2.dll` / `mpv-2.dll`) over native D3D11VA zero-copy.
 
 pub mod error;
+#[cfg_attr(not(windows), path = "mpv_unsupported.rs")]
 pub mod mpv_ffi;
+#[cfg(windows)]
 pub mod player;
 pub mod scaling;
 
 pub use error::{Result, VideoError};
-pub use mpv_ffi::{MpvHandle, MpvLibrary, candidate_mpv_dll_paths};
+pub use mpv_ffi::MpvLibrary;
+#[cfg(windows)]
+pub use mpv_ffi::{MpvHandle, candidate_mpv_dll_paths};
+#[cfg(windows)]
 pub use player::{MpvRenderBackend, VideoPlaybackStats, VideoPlayer, VideoPlayerConfig};
 pub use scaling::{MpvScalingOptions, VideoScaleMode};
 

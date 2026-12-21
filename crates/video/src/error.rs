@@ -6,6 +6,9 @@ use std::path::PathBuf;
 /// Errors returned by dynamic `libmpv` loading and video playback operations.
 #[derive(Debug)]
 pub enum VideoError {
+    /// Native video playback is unavailable on this platform.
+    #[cfg(not(windows))]
+    UnsupportedPlatform,
     /// No `libmpv-2.dll` / `mpv-2.dll` binary could be loaded from any candidate path.
     LibraryNotFound {
         /// Ordered list of locations checked.
@@ -47,6 +50,10 @@ pub enum VideoError {
 impl fmt::Display for VideoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(not(windows))]
+            Self::UnsupportedPlatform => {
+                f.write_str("native video playback is unsupported on this platform")
+            }
             Self::LibraryNotFound {
                 searched,
                 last_error,

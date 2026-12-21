@@ -242,8 +242,9 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// Returns the default per-user Windows config path (`%APPDATA%\frame-rust\settings.json`).
+    /// Returns the default per-user configuration path.
     #[must_use]
+    #[cfg(not(target_os = "linux"))]
     pub fn default_path() -> PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA")
             && !appdata.trim().is_empty()
@@ -253,6 +254,14 @@ impl AppSettings {
                 .join("settings.json");
         }
         PathBuf::from("frame-rust-settings.json")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn default_path() -> PathBuf {
+        crate::linux_paths::config_home()
+            .map(|p| p.join("frame-rust/settings.json"))
+            .unwrap_or_else(|| PathBuf::from("frame-rust-settings.json"))
     }
 
     /// Loads settings from `path`, returning [`Self::default`] if the file does not exist yet.
@@ -556,11 +565,11 @@ impl AppSettings {
             pl.name = pl.name.trim().to_string();
             let mut seen = std::collections::HashSet::new();
             pl.items.retain(|k| {
-                let norm = k.trim().replace('\\', "/").to_ascii_lowercase();
+                let norm = normalize_playlist_item(k);
                 !norm.is_empty() && seen.insert(norm)
             });
             for k in &mut pl.items {
-                *k = k.trim().replace('\\', "/").to_ascii_lowercase();
+                *k = normalize_playlist_item(k);
             }
         }
         if let Some(ref active_id) = self.active_playlist_id
@@ -610,17 +619,71 @@ fn normalize_exe_name(raw: &str) -> String {
     }
 }
 
-/// Normalizes a filesystem path into a case-insensitive forward-slash lookup key.
+fn normalize_playlist_item(path: &str) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        normalize_wallpaper_key(Path::new(path))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        path.trim().replace('\\', "/").to_ascii_lowercase()
+    }
+}
+
+/// Normalizes a filesystem path into a lookup key, preserving native path casing on Linux.
 #[must_use]
 pub fn normalize_wallpaper_key(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    let trimmed = raw.trim().trim_end_matches(['\\', '/']).replace('\\', "/");
-    trimmed.to_ascii_lowercase()
+    #[cfg(target_os = "linux")]
+    {
+        let trimmed = raw.trim_end_matches('/');
+        if trimmed.is_empty() && raw.starts_with('/') {
+            "/".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let trimmed = raw.trim().trim_end_matches(['\\', '/']).replace('\\', "/");
+        trimmed.to_ascii_lowercase()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preserves_linux_wallpaper_path_identity() {
+        let mut cfg = AppSettings::default();
+        let upper = Path::new("/Wallpapers/Cat");
+        let lower = Path::new("/Wallpapers/cat");
+        cfg.set_audio_override_for_path(upper, true, Some(25));
+        cfg.set_audio_override_for_path(lower, false, Some(75));
+        assert_eq!(cfg.effective_audio_for_path(upper), (25, true));
+        assert_eq!(cfg.effective_audio_for_path(lower), (75, false));
+        assert_eq!(
+            normalize_wallpaper_key(Path::new("/Wallpapers/ A\\B /")),
+            "/Wallpapers/ A\\B "
+        );
+        assert_eq!(normalize_wallpaper_key(Path::new("/")), "/");
+        cfg.playlists.push(NamedPlaylist {
+            id: "test".into(),
+            name: "Test".into(),
+            items: vec![
+                "/Wallpapers/Cat".into(),
+                "/Wallpapers/cat".into(),
+                "/Wallpapers/Cat".into(),
+            ],
+        });
+        cfg.sanitize();
+        assert_eq!(
+            cfg.playlists[0].items,
+            vec!["/Wallpapers/Cat", "/Wallpapers/cat"]
+        );
+    }
 
     #[test]
     fn round_trips_settings_atomically_and_clamps_invalid_values() {
@@ -725,7 +788,13 @@ mod tests {
         let disp = cfg.display_override_for_path(wp);
         assert_eq!(disp.alignment, "contain");
         assert!((disp.playback_speed - 2.0).abs() < 1e-5);
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(cfg.playlists[0].items, vec!["c:/wp/a", "c:/wp/b"]);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            cfg.playlists[0].items,
+            vec![r"C:\WP\A", "c:/wp/a", "c:/wp/b"]
+        );
         assert!(cfg.active_playlist_id.is_none());
 
         cfg.set_display_override_for_path(wp, "cover", 1.0);

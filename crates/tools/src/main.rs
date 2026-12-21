@@ -2,21 +2,30 @@
 //! benchmarks, Phase 1 animated color runner, Phase 2 video runner, and future format tools).
 
 mod live2d;
+#[cfg(windows)]
 mod phase3;
 mod phase4a;
 mod phase4b;
 mod phase5;
 
+#[cfg(windows)]
 use std::collections::HashMap;
 use std::env;
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(windows)]
 use std::sync::Arc;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
 use std::thread;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use frame_audio::OtherAudioMonitor;
+#[cfg(windows)]
 use frame_desktop_host::{
     AppPauseRule, AppRuleBehavior, DesktopHost, DesktopHostConfig, FullscreenPauseScope,
     MonitorInfo, PausePolicy, PixelRect, SurfaceCompositionHint, Synthetic24h2Host,
@@ -24,11 +33,14 @@ use frame_desktop_host::{
     inspect_desktop_hierarchy, list_top_level_shell_windows, probe_and_prepare_desktop,
     refresh_desktop_surface,
 };
+#[cfg(windows)]
 use frame_render::{
     AnimatedColorPipeline, Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile,
     GraphicsBackendPreference, MonitorSurface,
 };
+#[cfg(windows)]
 use frame_scene::WallpaperProject;
+#[cfg(windows)]
 use frame_video::{MpvLibrary, MpvRenderBackend, VideoPlayer, VideoPlayerConfig, VideoScaleMode};
 
 fn main() -> ExitCode {
@@ -50,14 +62,20 @@ fn main() -> ExitCode {
     let cmd = args.first().map(String::as_str).unwrap_or("help");
 
     let result = match cmd {
+        #[cfg(windows)]
         "probe-desktop" => cmd_probe_desktop(),
+        #[cfg(windows)]
         "test-gdi-embed" => {
             let secs = parse_u64_flag(&args[1..], "--seconds", 2);
             cmd_test_gdi_embed(secs)
         }
+        #[cfg(windows)]
         "bench-wgpu-24h2" => cmd_bench_wgpu_24h2(),
+        #[cfg(windows)]
         "run-color" => cmd_run_color(&args[1..]),
+        #[cfg(windows)]
         "run-video" => cmd_run_video(&args[1..]),
+        #[cfg(windows)]
         "bench-video" => cmd_bench_video(&args[1..]),
         "pkg-extract" => phase4a::cmd_pkg_extract(&args[1..]),
         "tex-to-png" => phase4a::cmd_tex_to_png(&args[1..]),
@@ -65,16 +83,29 @@ fn main() -> ExitCode {
         "shader-audit" => phase4a::cmd_shader_audit(&args[1..]),
         "render-scene" => phase4b::cmd_render_scene(&args[1..]),
         "compare" => phase4b::cmd_compare(&args[1..]),
+        #[cfg(windows)]
         "run-scene" => phase4b::cmd_run_scene(&args[1..]),
         "render-live2d" => live2d::cmd_render_live2d(&args[1..]),
+        #[cfg(windows)]
         "run-live2d" => live2d::cmd_run_live2d(&args[1..]),
+        #[cfg(windows)]
         "run-web" => phase3::cmd_run_web(&args[1..]),
+        #[cfg(windows)]
         "test-web-shim" => phase3::cmd_test_web_shim(&args[1..]),
+        #[cfg(windows)]
         "probe-audio" => cmd_probe_audio(&args[1..]),
         "list-library" => phase5::cmd_list_library(&args[1..]),
         "show-config" => phase5::cmd_show_config(&args[1..]),
+        #[cfg(windows)]
         "run-app" => phase5::cmd_run_app(&args[1..]),
+        #[cfg(windows)]
         "run-wallpaper" => phase5::cmd_run_wallpaper(&args[1..]),
+        #[cfg(not(windows))]
+        "probe-desktop" | "test-gdi-embed" | "bench-wgpu-24h2" | "run-color" | "run-video"
+        | "bench-video" | "run-scene" | "run-live2d" | "run-web" | "test-web-shim"
+        | "probe-audio" | "run-app" | "run-wallpaper" => Err(format!(
+            "{cmd} is unsupported on this platform; only headless commands are available"
+        )),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -108,6 +139,7 @@ pub(crate) fn parse_u64_flag(args: &[String], flag: &str, default_val: u64) -> u
     default_val
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn parse_opt_u64_flag(args: &[String], flag: &str) -> Option<u64> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -137,6 +169,7 @@ pub(crate) fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
 
+#[cfg(windows)]
 pub(crate) fn install_ctrlc_flag() -> Result<Arc<AtomicBool>, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_handler = Arc::clone(&stop);
@@ -147,6 +180,7 @@ pub(crate) fn install_ctrlc_flag() -> Result<Arc<AtomicBool>, String> {
     Ok(stop)
 }
 
+#[cfg(windows)]
 fn cmd_probe_desktop() -> Result<(), String> {
     let dpi_set = enable_per_monitor_dpi_awareness();
     println!("PerMonitorV2 DPI awareness enabled: {dpi_set}");
@@ -194,6 +228,7 @@ fn cmd_probe_desktop() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn cmd_test_gdi_embed(seconds: u64) -> Result<(), String> {
     let _ = enable_per_monitor_dpi_awareness();
     let monitors = enumerate_monitors().map_err(|e| e.to_string())?;
@@ -235,6 +270,7 @@ fn cmd_test_gdi_embed(seconds: u64) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn cmd_bench_wgpu_24h2() -> Result<(), String> {
     let _ = enable_per_monitor_dpi_awareness();
     let bounds = PixelRect::new(0, 0, 1280, 720);
@@ -393,12 +429,14 @@ fn cmd_bench_wgpu_24h2() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 struct RenderBundle {
     gpu: GpuContext,
     pipeline: AnimatedColorPipeline,
     surfaces: HashMap<String, MonitorSurface>,
 }
 
+#[cfg(windows)]
 impl RenderBundle {
     fn build(host: &DesktopHost, gpu_cfg: GpuContextConfig) -> Result<Self, String> {
         let windows = host.windows();
@@ -487,6 +525,7 @@ impl RenderBundle {
     }
 }
 
+#[cfg(windows)]
 fn cmd_run_color(args: &[String]) -> Result<(), String> {
     let fps = parse_u64_flag(args, "--fps", 30).clamp(1, 240);
     let max_seconds = parse_opt_u64_flag(args, "--seconds");
@@ -647,6 +686,7 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 pub(crate) fn build_pause_policy(
     settings: &frame_scene::AppSettings,
     fullscreen_scope: FullscreenPauseScope,
@@ -674,6 +714,7 @@ pub(crate) fn build_pause_policy(
     }
 }
 
+#[cfg(windows)]
 fn resolve_video_input(raw_path: &str) -> Result<(PathBuf, Option<String>), String> {
     let path = Path::new(raw_path);
     if path.is_dir() {
@@ -730,6 +771,7 @@ fn resolve_video_input(raw_path: &str) -> Result<(PathBuf, Option<String>), Stri
     }
 }
 
+#[cfg(windows)]
 fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let input = args
         .first()
@@ -975,6 +1017,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(windows)]
 fn run_media_with_builtin_webview(
     media_path: &Path,
     project_title: Option<&str>,
@@ -1123,6 +1166,7 @@ fn run_media_with_builtin_webview(
     Ok(())
 }
 
+#[cfg(windows)]
 fn cmd_bench_video(args: &[String]) -> Result<(), String> {
     let input = args
         .first()
@@ -1232,6 +1276,7 @@ fn cmd_bench_video(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn cmd_probe_audio(args: &[String]) -> Result<(), String> {
     let seconds = parse_u64_flag(args, "--seconds", 2).clamp(1, 30);
     let mut cap = frame_audio::WasapiLoopbackCapture::start();
@@ -1261,6 +1306,7 @@ fn cmd_probe_audio(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn print_help() {
     eprintln!(
         "Usage: frame-tools <command> [options]\n\n\
@@ -1322,6 +1368,27 @@ fn print_help() {
            run-wallpaper [query] [opt] Unified launcher by Workshop ID, title, path, or saved config\n    \
              --save                    Save wallpaper, FPS, volume, and mute to settings.json\n    \
              --fps N / --volume 0..100 / --mute / --no-tray"
+    );
+}
+
+#[cfg(not(windows))]
+fn print_help() {
+    eprintln!(
+        "Usage: frame-tools <command> [options] (experimental Linux support)
+        Headless commands:
+          render-scene <in> --out <png> [--size WxH] [--time SEC] [--we-assets <path>]
+          render-live2d <model3-or-dir> --out <png> [--width N] [--height N] [--time SEC]
+          pkg-extract <pkg> <out-dir>
+          tex-to-png <in> <out-dir>
+          scene-dump <in>
+          shader-audit [we-assets]
+          compare <ref> <cand> [--diff-out <png>]
+          list-library [--extra-dir <path>] [--type <kind>] [--we-assets <path>]
+          show-config [--config <path>]
+        Unsupported commands:
+          probe-desktop, test-gdi-embed, bench-wgpu-24h2, run-color, run-video,
+          bench-video, run-scene, run-live2d, run-web, test-web-shim, probe-audio,
+          run-app, run-wallpaper"
     );
 }
 

@@ -14,6 +14,9 @@ cargo xtask ci
 
 `cargo xtask ci` runs formatting (`cargo fmt --all -- --check`), strict Clippy (`--workspace --all-targets -- -D warnings`), and the full workspace test suite (`cargo test --workspace`). Pull requests should pass all three checks.
 
+For experimental Linux headless development, see [Linux setup](docs/linux.md).
+On Linux, `cargo xtask ci` runs Clippy and tests for the supported packages using the committed lockfile. The Windows-only UI and web crates remain workspace members.
+
 ## Important Rules
 
 - **Clean-room implementations only:** Do not copy or port code from GPL-licensed projects (such as `linux-wallpaperengine`) or disassemble/patch third-party binaries. `frame-rust` is dual-licensed under `MIT OR Apache-2.0`.
