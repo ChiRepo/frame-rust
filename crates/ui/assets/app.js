@@ -2521,16 +2521,34 @@
 
       const card = document.createElement("div");
       card.className = "display-info-card";
-      card.innerHTML = `
-        <div class="display-info-head">
-          <strong>${m.label}${m.isPrimary ? ` · ${t("displays.primary", "Primary")}` : ""}</strong>
-          <span class="meta-mono">${m.deviceName}</span>
-        </div>
-        <div class="display-kv"><span>${t("displays.resolution", "Resolution")}</span><code>${m.width} × ${m.height}</code></div>
-        <div class="display-kv"><span>${t("displays.origin", "Origin")}</span><code>(${m.x}, ${m.y})</code></div>
-        <div class="display-kv"><span>${t("displays.dpiScale", "DPI Scale")}</span><code>${m.dpiPercent}%</code></div>
-        <div class="display-kv"><span>${t("displays.wallpaper", "Wallpaper")}</span><code>${wp ? wp.title : (m.assignedPath || t("common.none", "None"))}</code></div>
-      `;
+      const head = document.createElement("div");
+      head.className = "display-info-head";
+      const titleEl = document.createElement("strong");
+      titleEl.textContent = `${m.label}${m.isPrimary ? ` · ${t("displays.primary", "Primary")}` : ""}`;
+      const devEl = document.createElement("span");
+      devEl.className = "meta-mono";
+      devEl.textContent = m.deviceName || "";
+      head.append(titleEl, devEl);
+      card.appendChild(head);
+      const rows = [
+        [t("displays.resolution", "Resolution"), `${m.width} × ${m.height}`],
+        [t("displays.origin", "Origin"), `(${m.x}, ${m.y})`],
+        [t("displays.dpiScale", "DPI Scale"), `${m.dpiPercent}%`],
+        [
+          t("displays.wallpaper", "Wallpaper"),
+          wp ? wp.title : (m.assignedPath || t("common.none", "None")),
+        ],
+      ];
+      for (const [k, v] of rows) {
+        const kv = document.createElement("div");
+        kv.className = "display-kv";
+        const sp = document.createElement("span");
+        sp.textContent = k;
+        const code = document.createElement("code");
+        code.textContent = v;
+        kv.append(sp, code);
+        card.appendChild(kv);
+      }
       list.appendChild(card);
     }
   }
@@ -2974,6 +2992,7 @@
     const isLib = viewName === "installed" || viewName === "favorites";
     document.getElementById("view-library").classList.toggle("is-active", isLib);
     document.getElementById("view-discover").classList.toggle("is-active", viewName === "discover");
+    document.getElementById("view-youtube").classList.toggle("is-active", viewName === "youtube");
     document.getElementById("view-displays").classList.toggle("is-active", viewName === "displays");
     document.getElementById("view-settings").classList.toggle("is-active", viewName === "settings");
 
@@ -2981,6 +3000,8 @@
       renderGrid();
     } else if (viewName === "discover") {
       setDiscoverSource(state.discoverSource);
+    } else if (viewName === "youtube") {
+      if (window.__frameYouTubeTabOpened) window.__frameYouTubeTabOpened();
     } else if (viewName === "displays") {
       requestAnimationFrame(renderDisplays);
     }

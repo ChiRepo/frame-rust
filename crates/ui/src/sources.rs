@@ -21,10 +21,11 @@ use serde_json::Value;
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
     WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
-    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
+    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetTimeouts,
 };
 use windows::core::PCWSTR;
 
@@ -870,6 +871,19 @@ fn http_get_stream<F>(
 where
     F: FnMut(&[u8], u64) -> Result<(), String>,
 {
+    http_get_stream_with_redirect(host, path, max_bytes, true, &mut on_chunk)
+}
+
+fn http_get_stream_with_redirect<F>(
+    host: &str,
+    path: &str,
+    max_bytes: usize,
+    allow_redirects: bool,
+    mut on_chunk: F,
+) -> Result<(), String>
+where
+    F: FnMut(&[u8], u64) -> Result<(), String>,
+{
     // Try automatic proxy first; if Windows AutoProxy / VPN triggers a transport error before
     // any bytes are delivered, fall back cleanly to direct (`NO_PROXY`).
     let mut delivered_any = false;
@@ -877,6 +891,7 @@ where
         host,
         path,
         max_bytes,
+        allow_redirects,
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         |chunk, total| {
             delivered_any = true;
@@ -889,6 +904,7 @@ where
             host,
             path,
             max_bytes,
+            allow_redirects,
             WINHTTP_ACCESS_TYPE_NO_PROXY,
             on_chunk,
         )
@@ -901,6 +917,7 @@ fn http_get_stream_once<F>(
     host: &str,
     path: &str,
     max_bytes: usize,
+    allow_redirects: bool,
     access_type: WINHTTP_ACCESS_TYPE,
     mut on_chunk: F,
 ) -> Result<(), String>
@@ -948,12 +965,20 @@ where
         }
         let req = WinHttpHandle(h_req);
 
-        let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS.to_le_bytes();
-        let _ = WinHttpSetOption(
+        let redirect_policy = if allow_redirects {
+            WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS
+        } else {
+            WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+        }
+        .to_le_bytes();
+        let set_redirect = WinHttpSetOption(
             Some(req.0),
             WINHTTP_OPTION_REDIRECT_POLICY,
             Some(&redirect_policy),
         );
+        if !allow_redirects && set_redirect.is_err() {
+            return Err(format!("Failed to disable redirects for {host}"));
+        }
         let accept_hdr = encode_wide("Accept: application/json, */*\r\n");
         let _ = WinHttpAddRequestHeaders(req.0, &accept_hdr[..accept_hdr.len() - 1], 0);
 
@@ -1027,6 +1052,31 @@ where
         }
         Ok(())
     }
+}
+
+/// Downloads a YouTube video thumbnail strictly from `i.ytimg.com` with redirects disabled.
+///
+/// Only accepts a validated 11-character video ID and tries `maxresdefault.jpg` before falling
+/// back to `hqdefault.jpg`.
+pub fn download_youtube_thumbnail_bytes(video_id: &str) -> Result<Vec<u8>, String> {
+    if !frame_scene::is_valid_video_id(video_id) {
+        return Err("Invalid YouTube video ID for thumbnail download".to_string());
+    }
+    const MAX_THUMB_BYTES: usize = 8 * 1024 * 1024;
+    let mut last_err = String::from("thumbnail unavailable");
+    for variant in ["maxresdefault.jpg", "hqdefault.jpg"] {
+        let path = format!("/vi/{video_id}/{variant}");
+        let mut out = Vec::with_capacity(64 * 1024);
+        match http_get_stream_with_redirect("i.ytimg.com", &path, MAX_THUMB_BYTES, false, |c, _| {
+            out.extend_from_slice(c);
+            Ok(())
+        }) {
+            Ok(()) if !out.is_empty() => return Ok(out),
+            Ok(()) => last_err = "empty thumbnail response".to_string(),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
 }
 
 /// Validates that a remote media/preview URL uses HTTPS on an allow-listed free provider host.

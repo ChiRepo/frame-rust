@@ -12,6 +12,8 @@ pub mod particle;
 pub mod project;
 pub mod scene;
 pub mod steam;
+pub mod stream;
+pub mod youtube;
 
 pub use config::{
     AppRule, AppRuleAction, AppSettings, MonitorWallpaperAssignment, NamedPlaylist,
@@ -43,6 +45,14 @@ pub use scene::{
 pub use steam::{
     WALLPAPER_ENGINE_APP_ID, WallpaperEnginePaths, auto_detect_wallpaper_engine_paths,
     parse_steam_library_paths, resolve_we_assets_dir,
+};
+pub use stream::{
+    STREAM_MANIFEST_FILE, STREAM_MANIFEST_SCHEMA_VERSION, StreamManifest, is_stream_wallpaper_dir,
+    validate_stream_media_url, youtube_stream_format_selector,
+};
+pub use youtube::{
+    ValidatedYouTubeUrl, YouTubeQuality, build_youtube_folder_slug, find_external_ffmpeg,
+    find_external_ytdlp, is_valid_video_id, parse_and_validate_youtube_url,
 };
 
 /// Returns the crate identifier for smoke testing the workspace layout.

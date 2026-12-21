@@ -32,6 +32,22 @@ use crate::error::{DesktopHostError, Result, win32_err};
 use crate::window::WallpaperWindow;
 
 /// RAII wrapper around a Win32 Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// Public RAII Win32 Job Object that terminates all assigned child processes (including
+/// PyInstaller child trees) when dropped.
+pub struct KillOnCloseJob(JobObjectGuard);
+
+impl KillOnCloseJob {
+    /// Creates an anonymous Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    pub fn create() -> Result<Self> {
+        JobObjectGuard::create_kill_on_close().map(Self)
+    }
+
+    /// Assigns a live child process to this Job Object.
+    pub fn assign_child(&self, child: &Child) -> Result<()> {
+        self.0.assign_child(child)
+    }
+}
+
 struct JobObjectGuard(HANDLE);
 
 impl JobObjectGuard {

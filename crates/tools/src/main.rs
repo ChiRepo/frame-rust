@@ -7,6 +7,8 @@ mod phase3;
 mod phase4a;
 mod phase4b;
 mod phase5;
+#[cfg(windows)]
+mod stream;
 
 #[cfg(any(windows, target_os = "linux"))]
 use std::collections::HashMap;
@@ -78,6 +80,10 @@ fn main() -> ExitCode {
         "run-color" => cmd_run_color(&args[1..]),
         #[cfg(any(windows, target_os = "linux"))]
         "run-video" => cmd_run_video(&args[1..]),
+        #[cfg(windows)]
+        "run-stream" => stream::cmd_run_stream(&args[1..]),
+        #[cfg(windows)]
+        "probe-libmpv" => stream::cmd_probe_libmpv(&args[1..]),
         #[cfg(windows)]
         "bench-video" => cmd_bench_video(&args[1..]),
         "pkg-extract" => phase4a::cmd_pkg_extract(&args[1..]),
@@ -788,6 +794,25 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         .first()
         .filter(|a| !a.starts_with("--"))
         .ok_or_else(|| "missing <video-or-project-dir> argument for `run-video`".to_string())?;
+    let input_path = Path::new(input);
+    if frame_scene::is_stream_wallpaper_dir(input_path)
+        || input_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(frame_scene::STREAM_MANIFEST_FILE))
+    {
+        #[cfg(windows)]
+        {
+            return stream::cmd_run_stream(args);
+        }
+        #[cfg(not(windows))]
+        {
+            return Err(
+                "YouTube stream wallpapers (`run-stream`) are currently supported on Windows only."
+                    .to_string(),
+            );
+        }
+    }
     let flag_args = &args[1..];
 
     let (media_path, project_title) = resolve_video_input(input)?;
@@ -903,6 +928,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         speed,
         loop_file: true,
         d3d11_adapter,
+        ..VideoPlayerConfig::default()
     };
 
     let mut players: HashMap<String, VideoPlayer> = HashMap::new();

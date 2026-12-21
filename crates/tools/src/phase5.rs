@@ -418,7 +418,11 @@ pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
                 fwd.push("--unmute".into());
             }
             forward_common_flags(flag_args, &mut fwd);
-            cmd_run_video(&fwd)
+            if frame_scene::is_stream_wallpaper_dir(&resolved_path) {
+                crate::stream::cmd_run_stream(&fwd)
+            } else {
+                cmd_run_video(&fwd)
+            }
         }
         WallpaperType::Web => {
             fwd.push("--fps".into());

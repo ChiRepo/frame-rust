@@ -320,11 +320,50 @@ pub enum UiRequest {
     },
     /// Open the `%LOCALAPPDATA%\frame-rust\logs` diagnostics directory in File Explorer.
     OpenLogsFolder,
+    /// Check external `yt-dlp` (and optional `ffmpeg`) availability.
+    CheckYtdlp,
+    /// Fetch metadata preview for a validated YouTube video URL via external `yt-dlp`.
+    ProbeYouTubeUrl {
+        /// User-pasted YouTube URL.
+        url: String,
+    },
+    /// Download a YouTube video via external `yt-dlp` into the managed downloads folder.
+    DownloadYouTubeWallpaper {
+        /// User-pasted YouTube URL.
+        url: String,
+        /// Target resolution tier (`"720p"`, `"1080p"`, `"1440p"`, or `"4K"`).
+        quality: String,
+        /// Download with audio (`false` by default for silent wallpapers).
+        #[serde(default)]
+        include_audio: bool,
+        /// Immediately apply on the desktop once imported.
+        #[serde(default = "default_true_ipc")]
+        apply: bool,
+    },
+    /// Save a zero-disk direct-stream YouTube entry (works for long videos and livestreams).
+    AddYouTubeStream {
+        /// User-pasted YouTube URL.
+        url: String,
+        /// Target resolution tier (`"720p"`, `"1080p"`, `"1440p"`, or `"4K"`).
+        quality: String,
+        /// Include audio (`false` by default for silent wallpapers).
+        #[serde(default)]
+        include_audio: bool,
+        /// Immediately apply on the desktop once saved.
+        #[serde(default = "default_true_ipc")]
+        apply: bool,
+    },
+    /// Cancel any in-flight YouTube probe or download task.
+    CancelYouTubeTask,
     /// Open a folder in Windows Explorer (`explorer.exe`).
     OpenFolder {
         /// Folder path on disk.
         path: String,
     },
+}
+
+fn default_true_ipc() -> bool {
+    true
 }
 
 /// Complete state payload pushed from Rust to `window.__frameReceiveState(...)`.

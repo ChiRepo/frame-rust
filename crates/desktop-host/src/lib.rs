@@ -33,7 +33,7 @@ pub mod window;
 mod linux;
 
 #[cfg(windows)]
-pub use app_embed::{EmbeddedAppWallpaper, reparent_window_into_host};
+pub use app_embed::{EmbeddedAppWallpaper, KillOnCloseJob, reparent_window_into_host};
 #[cfg(windows)]
 pub use embed::{
     DesktopEmbedTarget, DesktopHierarchySnapshot, EmbeddingMode, attach_window_to_desktop,
