@@ -2147,7 +2147,7 @@ impl UiApp {
     }
 
     fn advance_playlist(&mut self) {
-        let pool: Vec<(String, PathBuf, String)> = if let Some(ref active_id) =
+        let pool: Vec<&UiWallpaperItem> = if let Some(ref active_id) =
             self.settings.active_playlist_id
             && let Some(pl) = self.settings.playlists.iter().find(|p| &p.id == active_id)
         {
@@ -2155,161 +2155,73 @@ impl UiApp {
             self.library
                 .iter()
                 .filter(|w| set.contains(w.norm_key.as_str()))
-                .map(|w| (w.norm_key.clone(), PathBuf::from(&w.path), w.title.clone()))
                 .collect()
         } else {
             self.library
                 .iter()
                 .filter(|w| !self.settings.playlist_favorites_only || w.is_favorite)
-                .map(|w| (w.norm_key.clone(), PathBuf::from(&w.path), w.title.clone()))
                 .collect()
         };
         if pool.is_empty() {
             return;
         }
-
-        let connected: BTreeSet<String> = frame_desktop_host::enumerate_monitors()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| m.device_name)
-            .collect();
-        let targets = rotation_targets(&self.settings, &connected);
-        if targets.is_empty() {
-            return;
+        let current_norm = self
+            .supervisor
+            .active_path()
+            .map(normalize_wallpaper_key)
+            .unwrap_or_default();
+        let next_idx = if pool.len() == 1 {
+            0
+        } else if self.settings.playlist_shuffle {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |d| d.subsec_nanos() as usize);
+            let mut idx = nanos % pool.len();
+            if pool[idx].norm_key == current_norm {
+                idx = (idx + 1) % pool.len();
+            }
+            idx
+        } else {
+            self.playlist_cursor = (self.playlist_cursor + 1) % pool.len();
+            if pool[self.playlist_cursor].norm_key == current_norm {
+                self.playlist_cursor = (self.playlist_cursor + 1) % pool.len();
+            }
+            self.playlist_cursor
+        };
+        let next = pool[next_idx];
+        let next_path = PathBuf::from(&next.path);
+        let next_title = next.title.clone();
+        let target_mon = self.settings.resolved_default_monitor().to_string();
+        if target_mon == "default" {
+            self.settings.monitors.clear();
+        } else {
+            self.settings.monitors.remove("default");
         }
-
-        let pool_keys: Vec<String> = pool.iter().map(|(k, _, _)| k.clone()).collect();
-        let base_nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1usize, |d| d.subsec_nanos() as usize);
-        let mut used: BTreeSet<String> = BTreeSet::new();
-        let mut applied_titles: Vec<String> = Vec::new();
-        let mut settings_dirty = false;
-
-        for (slot_idx, target_mon) in targets.into_iter().enumerate() {
-            let current_norm = self
-                .supervisor
-                .active_path_for(&target_mon)
-                .or_else(|| {
-                    if target_mon == "default" {
-                        self.supervisor.active_path()
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| {
-                    self.settings
-                        .monitors
-                        .get(&target_mon)
-                        .map(|m| m.wallpaper_path.as_path())
-                })
-                .map(normalize_wallpaper_key)
-                .unwrap_or_default();
-
-            let start = if self.settings.playlist_shuffle {
-                base_nanos.wrapping_add(slot_idx.wrapping_mul(2_654_435_761)) % pool_keys.len()
-            } else {
-                (self.playlist_cursor + 1) % pool_keys.len()
-            };
-            let Some(next_idx) = pick_next_playlist_index(&pool_keys, start, &current_norm, &used)
-            else {
-                continue;
-            };
-            if !self.settings.playlist_shuffle {
-                self.playlist_cursor = next_idx;
-            }
-            let (ref next_key, ref next_path, ref next_title) = pool[next_idx];
-            used.insert(next_key.clone());
-
-            if target_mon == "default" {
-                self.settings.monitors.clear();
-            } else {
-                self.settings.monitors.remove("default");
-            }
-            self.settings
-                .set_monitor_wallpaper(target_mon.clone(), next_path.clone());
-            settings_dirty = true;
-
-            match self.supervisor.apply_on_monitor(
+        self.settings
+            .set_monitor_wallpaper(target_mon.clone(), next_path.clone());
+        let _ = self.settings.save(&self.config_path);
+        if self
+            .supervisor
+            .apply_on_monitor(
                 &target_mon,
-                next_path.clone(),
+                next_path,
                 Some(next_title.clone()),
                 &self.settings,
-            ) {
-                Ok(()) => applied_titles.push(next_title.clone()),
-                Err(err) => {
-                    tracing::warn!(monitor = %target_mon, error = %err, "playlist rotation failed on monitor");
-                }
-            }
-        }
-
-        if settings_dirty {
-            let _ = self.settings.save(&self.config_path);
-        }
-        if !applied_titles.is_empty() {
+            )
+            .is_ok()
+        {
             self.sync_tray_tooltip();
-            let message = if applied_titles.len() == 1 {
-                format!("Switched to {}", applied_titles[0])
-            } else {
-                format!("Rotated {} displays", applied_titles.len())
-            };
             self.push_state_to_ui(Some(UiToast {
                 kind: "info".into(),
-                message,
+                message: format!("Switched to {next_title}"),
             }));
         }
     }
 }
 
-/// Resolves which monitor keys should advance during a playlist rotation without clobbering
-/// independent per-display assignments.
-fn rotation_targets(settings: &AppSettings, connected: &BTreeSet<String>) -> Vec<String> {
-    let default_mon = settings.resolved_default_monitor();
-    if default_mon != "default" || !settings.display_mode.eq_ignore_ascii_case("per_monitor") {
-        return vec![default_mon.to_string()];
-    }
-    let mut assigned = settings
-        .monitors
-        .keys()
-        .filter(|k| k.as_str() != "default")
-        .peekable();
-    if assigned.peek().is_none() {
-        return vec!["default".to_string()];
-    }
-    // Keep disconnected displays' saved assignments intact; if none are currently connected,
-    // return an empty target list rather than falling back to `"default"` and wiping them.
-    assigned
-        .filter(|k| connected.contains(*k))
-        .cloned()
-        .collect()
-}
-
-/// Selects the next playlist entry starting from `start`, preferring an entry that differs from
-/// `current` and has not already been assigned to another display in the same rotation.
-fn pick_next_playlist_index(
-    pool: &[String],
-    start: usize,
-    current: &str,
-    used: &BTreeSet<String>,
-) -> Option<usize> {
-    if pool.is_empty() {
-        return None;
-    }
-    let order = || (0..pool.len()).map(|i| (start + i) % pool.len());
-    order()
-        .find(|&i| pool[i] != current && !used.contains(&pool[i]))
-        .or_else(|| order().find(|&i| pool[i] != current))
-        .or_else(|| order().next())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
-
-    use frame_scene::AppSettings;
-
-    use super::{UI_BROWSER_ARGS, pick_next_playlist_index, rotation_targets};
+    use super::UI_BROWSER_ARGS;
 
     #[test]
     fn ui_browser_args_stay_under_webview2_length_limit() {
@@ -2318,77 +2230,5 @@ mod tests {
             "UI_BROWSER_ARGS length {} risks WebView2 0x80070490",
             UI_BROWSER_ARGS.len()
         );
-    }
-
-    #[test]
-    fn rotation_targets_preserves_per_display_assignments_and_skips_disconnected() {
-        let mut settings = AppSettings {
-            display_mode: "per_monitor".to_string(),
-            default_monitor: "default".to_string(),
-            ..AppSettings::default()
-        };
-        settings.set_monitor_wallpaper(r"\\.\DISPLAY1".to_string(), PathBuf::from("a"));
-        settings.set_monitor_wallpaper(r"\\.\DISPLAY2".to_string(), PathBuf::from("b"));
-
-        let both: BTreeSet<String> = [r"\\.\DISPLAY1".to_string(), r"\\.\DISPLAY2".to_string()]
-            .into_iter()
-            .collect();
-        assert_eq!(
-            rotation_targets(&settings, &both),
-            vec![r"\\.\DISPLAY1".to_string(), r"\\.\DISPLAY2".to_string()]
-        );
-
-        let only_first: BTreeSet<String> = [r"\\.\DISPLAY1".to_string()].into_iter().collect();
-        assert_eq!(
-            rotation_targets(&settings, &only_first),
-            vec![r"\\.\DISPLAY1".to_string()]
-        );
-
-        let none_connected: BTreeSet<String> = BTreeSet::new();
-        assert!(rotation_targets(&settings, &none_connected).is_empty());
-
-        // Specific default monitor keeps rotating only that monitor.
-        settings.default_monitor = r"\\.\DISPLAY2".to_string();
-        assert_eq!(
-            rotation_targets(&settings, &both),
-            vec![r"\\.\DISPLAY2".to_string()]
-        );
-
-        // Clone / span modes always rotate `"default"`.
-        settings.default_monitor = "default".to_string();
-        settings.display_mode = "clone".to_string();
-        assert_eq!(
-            rotation_targets(&settings, &both),
-            vec!["default".to_string()]
-        );
-
-        // Per-monitor mode with no display-specific entries falls back to `"default"`.
-        settings.display_mode = "per_monitor".to_string();
-        settings.monitors.clear();
-        assert_eq!(
-            rotation_targets(&settings, &both),
-            vec!["default".to_string()]
-        );
-    }
-
-    #[test]
-    fn pick_next_playlist_index_avoids_current_and_sibling_duplicates() {
-        let pool = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        let mut used = BTreeSet::new();
-
-        let first = pick_next_playlist_index(&pool, 0, "a", &used).unwrap();
-        assert_eq!(pool[first], "b");
-        used.insert(pool[first].clone());
-
-        let second = pick_next_playlist_index(&pool, 0, "a", &used).unwrap();
-        assert_eq!(pool[second], "c");
-
-        // Single-item pool never panics or loops forever.
-        let single = vec!["only".to_string()];
-        assert_eq!(
-            pick_next_playlist_index(&single, 0, "only", &BTreeSet::new()),
-            Some(0)
-        );
-        assert_eq!(pick_next_playlist_index(&[], 0, "", &BTreeSet::new()), None);
     }
 }
