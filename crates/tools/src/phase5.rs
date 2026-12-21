@@ -396,6 +396,14 @@ pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
                 fwd.push("--preset-dir".into());
                 fwd.push(pdir.to_string_lossy().into_owned());
             }
+            if let Some(pres) = parse_str_flag(flag_args, "--presentation") {
+                fwd.push("--presentation".into());
+                fwd.push(pres.to_string());
+            }
+            if let Some(be) = parse_str_flag(flag_args, "--backend") {
+                fwd.push("--backend".into());
+                fwd.push(be.to_string());
+            }
             forward_common_flags(flag_args, &mut fwd);
             phase4b::cmd_run_scene(&fwd)
         }
@@ -436,6 +444,14 @@ pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
             fwd.push(format!("{:.2}", display_ov.playback_speed));
             if high_perf {
                 fwd.push("--high-perf".into());
+            }
+            if let Some(pres) = parse_str_flag(flag_args, "--presentation") {
+                fwd.push("--presentation".into());
+                fwd.push(pres.to_string());
+            }
+            if let Some(be) = parse_str_flag(flag_args, "--backend") {
+                fwd.push("--backend".into());
+                fwd.push(be.to_string());
             }
             forward_common_flags(flag_args, &mut fwd);
             live2d::cmd_run_live2d(&fwd)

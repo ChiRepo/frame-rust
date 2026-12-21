@@ -348,8 +348,21 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
         crate::build_pause_policy(&saved_settings, FullscreenPauseScope::PerMonitor)
     };
 
+    let presentation_flag = parse_str_flag(args, "--presentation");
+    let backend_flag = parse_str_flag(args, "--backend");
+    let backend = crate::phase4b::resolve_graphics_backend(backend_flag)?;
+    let explicit_hwnd_or_vulkan = matches!(
+        presentation_flag.map(str::to_ascii_lowercase).as_deref(),
+        Some("hwnd")
+    ) || backend == GraphicsBackendPreference::Vulkan;
+    let composition_hint = if explicit_hwnd_or_vulkan {
+        SurfaceCompositionHint::LayeredChild
+    } else {
+        SurfaceCompositionHint::DirectCompositionChild
+    };
+
     let mut host = DesktopHost::new(DesktopHostConfig {
-        composition_hint: SurfaceCompositionHint::DirectCompositionChild,
+        composition_hint,
         pause_policy,
         enable_raw_mouse_input: true,
         synthetic_host: synthetic,
@@ -358,18 +371,17 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
         start_hidden: true,
     })
     .map_err(|e| e.to_string())?;
+    let dx12_presentation =
+        crate::phase4b::resolve_dx12_presentation(presentation_flag, host.embed_target().mode)?;
 
     let gpu_cfg = GpuContextConfig {
-        #[cfg(windows)]
-        backend: GraphicsBackendPreference::Dx12,
-        #[cfg(not(windows))]
-        backend: GraphicsBackendPreference::Vulkan,
+        backend,
         power_profile: if high_perf {
             GpuPowerProfile::HighPerformance
         } else {
             GpuPowerProfile::LowPower
         },
-        dx12_presentation: Dx12PresentationMode::DirectCompositionVisual,
+        dx12_presentation,
         allow_software_fallback: false,
     };
 
@@ -398,9 +410,10 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     println!("DPI          : {dpi_status:?}");
     println!("Host Mode    : {:?}", host.embed_target().mode);
     println!(
-        "GPU          : {} ({:?}, format={:?})",
+        "GPU          : {} ({:?}, present={:?}, format={:?})",
         bundle.gpu.summary().name,
         bundle.gpu.summary().backend,
+        bundle.gpu.summary().dx12_presentation,
         bundle
             .surfaces
             .values()

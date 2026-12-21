@@ -450,13 +450,26 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
         crate::build_pause_policy(&saved_settings, FullscreenPauseScope::PerMonitor)
     };
 
+    let presentation_flag = parse_str_flag(args, "--presentation");
+    let backend_flag = parse_str_flag(args, "--backend");
+    let backend = resolve_graphics_backend(backend_flag)?;
+    let explicit_hwnd_or_vulkan = matches!(
+        presentation_flag.map(str::to_ascii_lowercase).as_deref(),
+        Some("hwnd")
+    ) || backend == GraphicsBackendPreference::Vulkan;
+    let composition_hint = if explicit_hwnd_or_vulkan {
+        SurfaceCompositionHint::LayeredChild
+    } else {
+        SurfaceCompositionHint::DirectCompositionChild
+    };
+
     // Use lightweight per-frame `GetCursorPos` sampling instead of 1000 Hz `WM_INPUT`
     // interrupts so moving the mouse or dragging windows never wakes the host thread early
     // or causes uncapped FPS / GPU spikes.
     let mut ready_event = parse_str_flag(args, "--ready-event").map(str::to_string);
     let span_all = has_flag(args, "--span");
     let host_cfg = DesktopHostConfig {
-        composition_hint: SurfaceCompositionHint::DirectCompositionChild,
+        composition_hint,
         pause_policy,
         enable_raw_mouse_input: false,
         synthetic_host: synthetic,
@@ -465,13 +478,11 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
         span_all_monitors: span_all,
     };
     let mut host = DesktopHost::new(host_cfg).map_err(|e| e.to_string())?;
+    let dx12_presentation = resolve_dx12_presentation(presentation_flag, host.embed_target().mode)?;
 
     let gpu_cfg = GpuContextConfig {
-        #[cfg(windows)]
-        backend: GraphicsBackendPreference::Dx12,
-        #[cfg(not(windows))]
-        backend: GraphicsBackendPreference::Vulkan,
-        dx12_presentation: Dx12PresentationMode::DirectCompositionVisual,
+        backend,
+        dx12_presentation,
         power_profile: if high_perf {
             GpuPowerProfile::HighPerformance
         } else {
@@ -493,9 +504,10 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     println!("DPI          : {dpi_status:?}");
     println!("Host Mode    : {:?}", host.embed_target().mode);
     println!(
-        "GPU          : {} ({:?}, format={:?}, BC={})",
+        "GPU          : {} ({:?}, present={:?}, format={:?}, BC={})",
         bundle.gpu.summary().name,
         bundle.gpu.summary().backend,
+        bundle.gpu.summary().dx12_presentation,
         bundle.renderer.target_format(),
         bundle.gpu.supports_bc_compression()
     );
@@ -930,4 +942,119 @@ fn parse_size_flag(args: &[String], flag: &str) -> Option<(u32, u32)> {
     let w = w.trim().parse::<u32>().ok()?;
     let h = h.trim().parse::<u32>().ok()?;
     (w > 0 && h > 0).then_some((w, h))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn resolve_graphics_backend(
+    flag: Option<&str>,
+) -> Result<GraphicsBackendPreference, String> {
+    match flag.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("auto") => {
+            #[cfg(windows)]
+            {
+                Ok(GraphicsBackendPreference::Dx12)
+            }
+            #[cfg(not(windows))]
+            {
+                Ok(GraphicsBackendPreference::Vulkan)
+            }
+        }
+        Some("dx12") => Ok(GraphicsBackendPreference::Dx12),
+        Some("vulkan") => Ok(GraphicsBackendPreference::Vulkan),
+        Some(other) => Err(format!(
+            "invalid --backend `{other}` (use auto|dx12|vulkan)"
+        )),
+    }
+}
+
+/// Chooses the DX12 swapchain presentation strategy.
+///
+/// On Windows 11 24H2 `RaisedDesktopProgmanChild` (where our child HWND has
+/// `WS_EX_NOREDIRECTIONBITMAP`), `DirectCompositionVisual` (`DxgiFromVisual`) is required so
+/// `SHELLDLL_DefView` desktop icons compose cleanly above the wallpaper.
+///
+/// On classic Windows 10 / Windows 11 <=23H2 (`ClassicWorkerWSibling`), the child HWND lives
+/// inside a sibling `WorkerW` without `WS_EX_NOREDIRECTIONBITMAP`; using a DirectComposition
+/// visual swapchain there can trigger DWM/driver plane arbitration flickers over app windows
+/// on multi-monitor setups (see issue #30), so default to `HwndSwapchain` (`DxgiFromHwnd`).
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn resolve_dx12_presentation(
+    flag: Option<&str>,
+    mode: frame_desktop_host::EmbeddingMode,
+) -> Result<Dx12PresentationMode, String> {
+    match flag.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("auto") => {
+            #[cfg(windows)]
+            {
+                match mode {
+                    frame_desktop_host::EmbeddingMode::RaisedDesktopProgmanChild => {
+                        Ok(Dx12PresentationMode::DirectCompositionVisual)
+                    }
+                    frame_desktop_host::EmbeddingMode::ClassicWorkerWSibling
+                    | frame_desktop_host::EmbeddingMode::ProgmanChildWorkerWFallback => {
+                        Ok(Dx12PresentationMode::HwndSwapchain)
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = mode;
+                Ok(Dx12PresentationMode::DirectCompositionVisual)
+            }
+        }
+        Some("visual") => Ok(Dx12PresentationMode::DirectCompositionVisual),
+        Some("hwnd") => Ok(Dx12PresentationMode::HwndSwapchain),
+        Some(other) => Err(format!(
+            "invalid --presentation `{other}` (use auto|visual|hwnd)"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn auto_presentation_uses_hwnd_on_classic_win10_and_visual_on_24h2() {
+        use frame_desktop_host::EmbeddingMode;
+
+        assert_eq!(
+            resolve_dx12_presentation(None, EmbeddingMode::RaisedDesktopProgmanChild),
+            Ok(Dx12PresentationMode::DirectCompositionVisual)
+        );
+        assert_eq!(
+            resolve_dx12_presentation(Some("auto"), EmbeddingMode::ClassicWorkerWSibling),
+            Ok(Dx12PresentationMode::HwndSwapchain)
+        );
+        assert_eq!(
+            resolve_dx12_presentation(None, EmbeddingMode::ProgmanChildWorkerWFallback),
+            Ok(Dx12PresentationMode::HwndSwapchain)
+        );
+        assert_eq!(
+            resolve_dx12_presentation(Some("visual"), EmbeddingMode::ClassicWorkerWSibling),
+            Ok(Dx12PresentationMode::DirectCompositionVisual)
+        );
+        assert_eq!(
+            resolve_dx12_presentation(Some("hwnd"), EmbeddingMode::RaisedDesktopProgmanChild),
+            Ok(Dx12PresentationMode::HwndSwapchain)
+        );
+        assert!(
+            resolve_dx12_presentation(Some("bogus"), EmbeddingMode::ClassicWorkerWSibling).is_err()
+        );
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn graphics_backend_flag_parses_overrides() {
+        assert_eq!(
+            resolve_graphics_backend(Some("dx12")),
+            Ok(GraphicsBackendPreference::Dx12)
+        );
+        assert_eq!(
+            resolve_graphics_backend(Some("VULKAN")),
+            Ok(GraphicsBackendPreference::Vulkan)
+        );
+        assert!(resolve_graphics_backend(Some("opengl")).is_err());
+    }
 }
