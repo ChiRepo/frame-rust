@@ -3,26 +3,37 @@
 //! - `compare`: quantitative visual parity diff (PSNR, SSIM, p99 error, amplified diff PNG).
 //! - `run-scene`: live multi-monitor behind-icons scene wallpaper runner.
 
+#[cfg(windows)]
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(windows)]
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
 
 use frame_audio::{
     AudioSpectrumSnapshot, MediaMetadataSnapshot, MediaPlaybackState as AudioMediaPlaybackState,
-    OtherAudioMonitor, SceneSoundPlayer, SmtcMediaMonitor, WasapiLoopbackCapture,
 };
+#[cfg(windows)]
+use frame_audio::{OtherAudioMonitor, SceneSoundPlayer, SmtcMediaMonitor, WasapiLoopbackCapture};
+#[cfg(windows)]
 use frame_desktop_host::{
     DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
     SystemTrayIcon, TrayCommand, enable_per_monitor_dpi_awareness, trim_process_working_set,
 };
 use frame_render::{
     Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile, GraphicsBackendPreference,
-    SceneAlignment, SceneAssetSource, SceneMonitorSurface, SceneQualityConfig, SceneRenderer,
-    compare_png_files,
+    SceneAssetSource, SceneRenderer, compare_png_files,
 };
+#[cfg(windows)]
+use frame_render::{SceneAlignment, SceneMonitorSurface, SceneQualityConfig};
 
-use crate::{has_flag, install_ctrlc_flag, parse_opt_u64_flag, parse_str_flag, parse_u64_flag};
+use crate::{has_flag, parse_str_flag};
+#[cfg(windows)]
+use crate::{install_ctrlc_flag, parse_opt_u64_flag, parse_u64_flag};
 
 /// `frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--size WxH] [--time 0.0] [--we-assets <path>]`
 pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
@@ -50,7 +61,10 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
     let demo_pointer_move = has_flag(args, "--demo-pointer-move");
 
     let cfg = GpuContextConfig {
+        #[cfg(windows)]
         backend: GraphicsBackendPreference::Dx12WithVulkanFallback,
+        #[cfg(not(windows))]
+        backend: GraphicsBackendPreference::Vulkan,
         dx12_presentation: Dx12PresentationMode::DirectCompositionVisual,
         power_profile: if high_perf {
             GpuPowerProfile::HighPerformance
@@ -163,6 +177,8 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
         gpu.summary().backend,
         gpu.supports_bc_compression()
     );
+    #[cfg(target_os = "linux")]
+    println!("GPU type   : {:?}", gpu.summary().device_type);
     println!("Ortho      : {}x{}", r.ortho_size.0, r.ortho_size.1);
     println!("Output     : {} ({width}x{height})", out_path.display());
     println!(
@@ -259,6 +275,7 @@ pub(crate) fn cmd_compare(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 struct SceneRenderBundle {
     // Field declaration order matters: drop surfaces & renderer before gpu!
     surfaces: HashMap<String, SceneMonitorSurface>,
@@ -266,6 +283,7 @@ struct SceneRenderBundle {
     gpu: GpuContext,
 }
 
+#[cfg(windows)]
 impl SceneRenderBundle {
     fn build(
         host: &DesktopHost,
@@ -390,6 +408,7 @@ impl SceneRenderBundle {
 }
 
 /// `frame-tools run-scene <scene-dir-or-pkg> [--fps 30] [--seconds N] [--we-assets <path>] [--synthetic] [--no-pause] [--high-perf] [--mute] [--volume 0..100]`
+#[cfg(windows)]
 pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let scene_path = args
         .first()

@@ -7,20 +7,28 @@
 //!   the native Windows system tray menu.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(windows)]
 use std::sync::atomic::Ordering;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use frame_desktop_host::{
     AppWallpaperConfig, DesktopHost, DesktopHostConfig, EmbeddedAppWallpaper, FullscreenPauseScope,
     PausePolicy, SurfaceCompositionHint, SystemTrayIcon, TrayCommand,
     enable_per_monitor_dpi_awareness,
 };
-use frame_scene::{AppSettings, WallpaperProject, WallpaperType, scan_wallpaper_library};
+use frame_scene::{AppSettings, scan_wallpaper_library};
+#[cfg(windows)]
+use frame_scene::{WallpaperProject, WallpaperType};
 
+use crate::parse_str_flag;
+#[cfg(windows)]
 use crate::{
-    cmd_run_video, has_flag, install_ctrlc_flag, live2d, parse_opt_u64_flag, parse_str_flag,
-    phase3, phase4b,
+    cmd_run_video, has_flag, install_ctrlc_flag, live2d, parse_opt_u64_flag, phase3, phase4b,
 };
 
 /// `frame-tools list-library [--extra-dir <path>] [--type scene|video|web|application]`
@@ -112,6 +120,7 @@ pub(crate) fn cmd_show_config(args: &[String]) -> Result<(), String> {
 }
 
 /// `frame-tools run-app <app-dir-or-exe> [--seconds N] [--synthetic] [--no-pause] [--no-tray]`
+#[cfg(windows)]
 pub(crate) fn cmd_run_app(args: &[String]) -> Result<(), String> {
     let input = args
         .first()
@@ -284,6 +293,7 @@ pub(crate) fn cmd_run_app(args: &[String]) -> Result<(), String> {
 }
 
 /// `frame-tools run-wallpaper [id-or-title-or-path] [--fps N] [--volume 0..100] [--mute] [--save] [--no-tray] [--seconds N]`
+#[cfg(windows)]
 pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
     let config_path = parse_str_flag(args, "--config")
         .map(PathBuf::from)
@@ -437,6 +447,7 @@ pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
 fn forward_common_flags(src: &[String], dst: &mut Vec<String>) {
     if let Some(secs) = parse_opt_u64_flag(src, "--seconds") {
         dst.push("--seconds".into());
@@ -463,6 +474,7 @@ fn forward_common_flags(src: &[String], dst: &mut Vec<String>) {
     }
 }
 
+#[cfg(windows)]
 fn resolve_wallpaper_query(query: &str, settings: &AppSettings) -> Result<PathBuf, String> {
     let direct = PathBuf::from(query);
     if direct.exists() {
@@ -482,6 +494,7 @@ fn resolve_wallpaper_query(query: &str, settings: &AppSettings) -> Result<PathBu
     ))
 }
 
+#[cfg(windows)]
 fn resolve_preset_and_type(
     path: &Path,
     settings: &AppSettings,
@@ -537,6 +550,7 @@ fn resolve_preset_and_type(
     ))
 }
 
+#[cfg(windows)]
 fn detect_wallpaper_type(path: &Path) -> Result<WallpaperType, String> {
     if path.is_dir() {
         if let Some(proj) = WallpaperProject::load_or_infer_from_dir(path) {
@@ -575,6 +589,7 @@ fn detect_wallpaper_type(path: &Path) -> Result<WallpaperType, String> {
     }
 }
 
+#[cfg(windows)]
 fn resolve_app_input(input: &Path) -> Result<(PathBuf, PathBuf, String), String> {
     if input.is_dir() {
         let proj = WallpaperProject::load_from_dir(input).map_err(|e| e.to_string())?;

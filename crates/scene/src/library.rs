@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::project::{WallpaperProject, WallpaperType};
+#[cfg(not(target_os = "linux"))]
 use crate::steam::{WallpaperEnginePaths, auto_detect_wallpaper_engine_paths};
 
 /// Origin category for a discovered wallpaper item.
@@ -135,6 +136,10 @@ impl LibraryScanResult {
         if q.is_empty() {
             return None;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(exact) = self.entries.iter().find(|e| e.id == q) {
+            return Some(exact);
+        }
         if let Some(exact) = self
             .entries
             .iter()
@@ -158,8 +163,9 @@ pub fn scan_wallpaper_library(
     we_assets_override: Option<&Path>,
 ) -> LibraryScanResult {
     let mut result = LibraryScanResult::default();
-    let mut seen_dirs: HashSet<String> = HashSet::new();
+    let mut seen_dirs = HashSet::new();
 
+    #[cfg(not(target_os = "linux"))]
     let detected_we = we_assets_override
         .and_then(|assets| assets.parent())
         .and_then(|install| install.parent())
@@ -169,6 +175,7 @@ pub fn scan_wallpaper_library(
         .filter(|p| p.install_dir.is_dir() || p.workshop_dir.is_dir())
         .or_else(auto_detect_wallpaper_engine_paths);
 
+    #[cfg(not(target_os = "linux"))]
     if let Some(we_paths) = detected_we {
         if we_paths.workshop_dir.is_dir() {
             scan_root_dir(
@@ -181,6 +188,24 @@ pub fn scan_wallpaper_library(
         scan_we_install_projects(&we_paths.install_dir, &mut seen_dirs, &mut result);
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        let (workshop_dir, install_dir) = crate::steam::library_scan_paths(we_assets_override);
+        if let Some(workshop_dir) = workshop_dir
+            && workshop_dir.is_dir()
+        {
+            scan_root_dir(
+                &workshop_dir,
+                WallpaperSource::SteamWorkshop,
+                &mut seen_dirs,
+                &mut result,
+            );
+        }
+        if let Some(install_dir) = install_dir {
+            scan_we_install_projects(&install_dir, &mut seen_dirs, &mut result);
+        }
+    }
+
     // If the user explicitly pointed `--we-assets` at a non-standard WE installation
     // (e.g. `D:\wallpaper_engine\assets`), also scan its sibling `projects/` subdirectories.
     if let Some(install_dir) = we_assets_override.and_then(|assets| assets.parent()) {
@@ -188,8 +213,11 @@ pub fn scan_wallpaper_library(
     }
 
     // Automatically scan frame-rust's built-in Free Catalog (`catalog`) and external downloads (`downloads`) roots.
-    if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
-        let app_root = PathBuf::from(local_appdata).join("frame-rust");
+    #[cfg(not(target_os = "linux"))]
+    let app_root = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("frame-rust"));
+    #[cfg(target_os = "linux")]
+    let app_root = crate::linux_paths::data_home().map(|p| p.join("frame-rust"));
+    if let Some(app_root) = app_root {
         for sub in ["catalog", "downloads"] {
             let dir = app_root.join(sub);
             if dir.is_dir() {
@@ -227,9 +255,14 @@ pub fn scan_wallpaper_library(
     result
 }
 
+#[cfg(target_os = "linux")]
+type PathKey = PathBuf;
+#[cfg(not(target_os = "linux"))]
+type PathKey = String;
+
 fn scan_we_install_projects(
     install_dir: &Path,
-    seen_dirs: &mut HashSet<String>,
+    seen_dirs: &mut HashSet<PathKey>,
     out: &mut LibraryScanResult,
 ) {
     let projects_dir = install_dir.join("projects");
@@ -251,7 +284,7 @@ fn scan_we_install_projects(
 fn scan_root_dir(
     root: &Path,
     source: WallpaperSource,
-    seen_dirs: &mut HashSet<String>,
+    seen_dirs: &mut HashSet<PathKey>,
     out: &mut LibraryScanResult,
 ) {
     out.scanned_roots.push(root.to_path_buf());
@@ -279,14 +312,12 @@ fn scan_root_dir(
 fn try_add_wallpaper_dir(
     dir: &Path,
     source: WallpaperSource,
-    seen_dirs: &mut HashSet<String>,
+    seen_dirs: &mut HashSet<PathKey>,
     out: &mut LibraryScanResult,
 ) {
-    let key = dir
-        .canonicalize()
-        .unwrap_or_else(|_| dir.to_path_buf())
-        .to_string_lossy()
-        .to_ascii_lowercase();
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    #[cfg(not(target_os = "linux"))]
+    let key = key.to_string_lossy().to_ascii_lowercase();
     if !seen_dirs.insert(key) {
         return;
     }
@@ -320,6 +351,46 @@ fn resolve_preview_path(dir: &Path, explicit_preview: Option<&str>) -> Option<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn keeps_case_distinct_wallpaper_directories() {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = loop {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "frame-rust-library-case-{}-{n}",
+                std::process::id()
+            ));
+            match fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("failed to create fixture directory: {err}"),
+            }
+        };
+        for name in ["Cat", "cat"] {
+            let dir = root.join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(
+                dir.join("project.json"),
+                format!(r#"{{"title":"{name}","type":"scene","file":"scene.pkg"}}"#),
+            )
+            .unwrap();
+        }
+        let mut res = LibraryScanResult::default();
+        let mut seen = HashSet::new();
+        scan_root_dir(&root, WallpaperSource::CustomFolder, &mut seen, &mut res);
+        assert_eq!(res.entries.len(), 2);
+        assert_eq!(
+            res.find_by_id_or_title("Cat").unwrap().dir,
+            root.join("Cat")
+        );
+        assert_eq!(
+            res.find_by_id_or_title("cat").unwrap().dir,
+            root.join("cat")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn scans_custom_library_and_resolves_by_id_or_title() {

@@ -343,9 +343,12 @@ fn shader_cache_dir() -> Option<&'static PathBuf> {
         if cfg!(test) || std::env::var_os("FRAME_DISABLE_SHADER_CACHE").is_some() {
             return None;
         }
+        #[cfg(not(target_os = "linux"))]
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
+        #[cfg(target_os = "linux")]
+        let base = frame_scene::linux_paths::cache_home()?;
         Some(base.join("frame-rust").join("shader-cache"))
     })
     .as_ref()

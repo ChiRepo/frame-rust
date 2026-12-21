@@ -1,22 +1,33 @@
 //! Native Live2D Cubism wallpaper CLI runners (`run-live2d` and `render-live2d`).
 
+#[cfg(windows)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
 
+#[cfg(windows)]
 use frame_desktop_host::{
     DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
     SystemTrayIcon, TrayCommand, enable_per_monitor_dpi_awareness, trim_process_working_set,
 };
 use frame_render::{
-    Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile, GraphicsBackendPreference,
-    Live2DRenderer, RenderError, SceneAlignment, SceneMonitorSurface, SurfaceAcquireFailure,
+    Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile, Live2DRenderer,
     parse_live2d_bg_color,
+};
+#[cfg(windows)]
+use frame_render::{
+    GraphicsBackendPreference, RenderError, SceneAlignment, SceneMonitorSurface,
+    SurfaceAcquireFailure,
 };
 use frame_scene::{AppSettings, WallpaperProject};
 
-use crate::{has_flag, install_ctrlc_flag, parse_opt_u64_flag, parse_str_flag, parse_u64_flag};
+#[cfg(windows)]
+use crate::{has_flag, install_ctrlc_flag, parse_opt_u64_flag};
+use crate::{parse_str_flag, parse_u64_flag};
 
 /// Resolves a `.model3.json` file path from either a direct file path or a wallpaper directory.
 fn resolve_model3_path(input: &Path) -> Result<(PathBuf, Option<WallpaperProject>), String> {
@@ -135,7 +146,10 @@ pub(crate) fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
     let bg_image = resolve_bg_image(&input, project.as_ref(), &settings);
 
     let gpu_cfg = GpuContextConfig {
+        #[cfg(windows)]
         backend: GraphicsBackendPreference::Dx12,
+        #[cfg(not(windows))]
+        backend: GpuContextConfig::default().backend,
         power_profile: GpuPowerProfile::LowPower,
         dx12_presentation: Dx12PresentationMode::HwndSwapchain,
         allow_software_fallback: true,
@@ -166,6 +180,13 @@ pub(crate) fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
     let r = renderer.report();
     println!("=== frame-rust Offscreen Live2D Render ===");
     println!("Model      : {}", r.model_path.display());
+    #[cfg(target_os = "linux")]
+    println!(
+        "GPU        : {} ({:?}, {:?})",
+        gpu.summary().name,
+        gpu.summary().backend,
+        gpu.summary().device_type
+    );
     println!("Output     : {} ({width}x{height})", out_path.display());
     println!(
         "Model Info : drawables={}, textures={}, idle_motions={}, tap_motions={}, physics={}, hit_areas={}",
@@ -180,6 +201,7 @@ pub(crate) fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 struct Live2DRenderBundle {
     // Drop surfaces & renderer before gpu!
     surfaces: HashMap<String, SceneMonitorSurface>,
@@ -187,6 +209,7 @@ struct Live2DRenderBundle {
     gpu: GpuContext,
 }
 
+#[cfg(windows)]
 impl Live2DRenderBundle {
     fn build(
         host: &DesktopHost,
@@ -282,6 +305,7 @@ impl Live2DRenderBundle {
 }
 
 /// `frame-tools run-live2d <model3-or-dir> [--fps 30] [--seconds N] [--high-perf] [--no-pause] [--no-tray]`
+#[cfg(windows)]
 pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     let input = args
         .first()

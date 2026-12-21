@@ -5,6 +5,8 @@ pub mod config;
 pub mod flex;
 pub mod jsonc;
 pub mod library;
+#[cfg(target_os = "linux")]
+pub mod linux_paths;
 pub mod material;
 pub mod particle;
 pub mod project;

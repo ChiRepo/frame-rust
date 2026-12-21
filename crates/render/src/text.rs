@@ -939,6 +939,7 @@ pub fn rasterize_text_rgba(
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result<Vec<u8>, String> {
     if let Some(rel) = font_path {
         if let Some(bytes) = assets.read_bytes(rel) {
@@ -964,4 +965,62 @@ fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result
         "could not locate requested font `{}` or Windows system fallback font",
         font_path.unwrap_or("<default>")
     ))
+}
+
+#[cfg(target_os = "linux")]
+fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result<Vec<u8>, String> {
+    if let Some(rel) = font_path
+        && let Some(bytes) = assets.read_bytes(rel)
+    {
+        return Ok(bytes);
+    }
+
+    // Common Arch and Debian/Ubuntu font locations; avoid a fontconfig dependency.
+    let font_dirs = [
+        Path::new("/usr/share/fonts/TTF"),
+        Path::new("/usr/share/fonts/truetype/dejavu"),
+        Path::new("/usr/share/fonts/truetype/liberation2"),
+        Path::new("/usr/share/fonts/Adwaita"),
+        Path::new("/usr/share/fonts/noto"),
+    ];
+    if let Some(bytes) = font_path.and_then(|p| read_system_font(&font_dirs, p)) {
+        return Ok(bytes);
+    }
+    for name in [
+        "DejaVuSans.ttf",
+        "LiberationSans-Regular.ttf",
+        "AdwaitaSans-Regular.ttf",
+        "NotoSans-Regular.ttf",
+    ] {
+        if let Some(bytes) = read_system_font(&font_dirs, name) {
+            return Ok(bytes);
+        }
+    }
+    Err(format!(
+        "could not locate requested font `{}` or Linux system fallback font (install ttf-dejavu)",
+        font_path.unwrap_or("<default>")
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn read_system_font(dirs: &[&Path], font_ref: &str) -> Option<Vec<u8>> {
+    // Font references in scene files may contain Windows path separators.
+    let file_name = font_ref.rsplit(['/', '\\']).next()?;
+    dirs.iter()
+        .find_map(|dir| std::fs::read(dir.join(file_name)).ok())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn system_font_lookup_accepts_windows_style_virtual_path() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("frame_rust_fonts_{unique}"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("Custom Font.ttf"), b"requested").unwrap();
+    let bytes = read_system_font(&[&dir], r"fonts\Custom Font.ttf");
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(bytes, Some(b"requested".to_vec()));
 }

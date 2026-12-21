@@ -4054,6 +4054,11 @@ impl SceneRenderer {
             None
         };
 
+        #[cfg(not(windows))]
+        if let Some(error) = stats.unsupported_video_texture {
+            return Err(RenderError::TextureUpload(error));
+        }
+
         let report = SceneLoadReport {
             ortho_size: (ortho_w, ortho_h),
             rendered_layers: nodes.len(),
@@ -6978,6 +6983,8 @@ struct LoadStats {
     sounds_loaded: usize,
     lights_loaded: usize,
     effects_skipped: Vec<String>,
+    #[cfg(not(windows))]
+    unsupported_video_texture: Option<String>,
     video_textures: Vec<(Arc<GpuTexture>, VideoTexturePlayer)>,
 }
 
@@ -9950,6 +9957,10 @@ fn try_load_or_cache_texture(
                 return Some(arc);
             }
             Err(err) => {
+                #[cfg(not(windows))]
+                {
+                    stats.unsupported_video_texture = Some(format!("{tex_ref}: {err}"));
+                }
                 tracing::warn!(
                     texture = %tex_ref,
                     error = %err,
