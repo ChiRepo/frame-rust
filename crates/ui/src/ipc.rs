@@ -25,6 +25,11 @@ use crate::workshop::WorkshopQuery;
 pub enum UiRequest {
     /// Initial hydration request once the DOM has mounted.
     Bootstrap,
+    /// Persist and apply the selected UI language immediately.
+    SetLanguage {
+        /// Language code (`"en"` or `"zh-CN"`).
+        language: String,
+    },
     /// Re-scan Steam Workshop, WE default presets, and custom directories.
     RefreshLibrary,
     /// Apply and optionally persist a wallpaper selection.
@@ -1206,6 +1211,10 @@ mod tests {
             serde_json::from_str(r#"{"cmd":"setDefaultMonitor","monitor_key":"\\\\.\\DISPLAY1"}"#)
                 .unwrap();
         assert!(matches!(req_mon, UiRequest::SetDefaultMonitor { .. }));
+
+        let lang: UiRequest =
+            serde_json::from_str(r#"{"cmd":"setLanguage","language":"zh-CN"}"#).unwrap();
+        assert!(matches!(lang, UiRequest::SetLanguage { language } if language == "zh-CN"));
 
         let req2: UiRequest = serde_json::from_str(r#"{"cmd":"togglePause"}"#).unwrap();
         assert!(matches!(req2, UiRequest::TogglePause));

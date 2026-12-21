@@ -16,6 +16,7 @@ use frame_desktop_host::{
     trim_process_working_set,
 };
 use frame_scene::{AppSettings, normalize_wallpaper_key, scan_wallpaper_library};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{
@@ -412,6 +413,20 @@ pub struct UiApp {
     _com: ComApartmentGuard,
 }
 
+fn language_from_windows_lang_id(lang_id: u16) -> &'static str {
+    if lang_id & 0x03ff == 0x0004 {
+        "zh-CN"
+    } else {
+        "en"
+    }
+}
+
+fn detect_system_language() -> &'static str {
+    // SAFETY: `GetUserDefaultUILanguage` reads the current user's configured UI language.
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    language_from_windows_lang_id(lang_id)
+}
+
 fn preset_label(language: &str, preset: &str) -> &'static str {
     match preset {
         "low" => tr_or(language, "preset.low", "Low"),
@@ -450,6 +465,10 @@ impl UiApp {
             .clone()
             .unwrap_or_else(AppSettings::default_path);
         let mut settings = AppSettings::load_or_default(&config_path)?;
+        if settings.language == "auto" {
+            settings.language = detect_system_language().to_string();
+            let _ = settings.save(&config_path);
+        }
         // Sync displayed auto-start toggle with live HKCU Run registry state (read-only).
         settings.start_with_windows = crate::autostart::is_autostart_enabled();
         let previews = PreviewRegistry::default();
@@ -1199,6 +1218,16 @@ impl UiApp {
     fn handle_ipc(&mut self, req: UiRequest) {
         match req {
             UiRequest::Bootstrap => {
+                self.push_state_to_ui(None);
+            }
+            UiRequest::SetLanguage { language } => {
+                self.settings.language =
+                    if language == "zh-CN" { "zh-CN" } else { "en" }.to_string();
+                if let Ok(mut guard) = self.language.write() {
+                    *guard = self.settings.language.clone();
+                }
+                self.sync_tray_language();
+                let _ = self.settings.save(&self.config_path);
                 self.push_state_to_ui(None);
             }
             UiRequest::RefreshLibrary => {
@@ -2500,6 +2529,14 @@ fn pick_next(keys: &[&str], start: usize, current: &str, used: &[usize]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_ui_language_detection_uses_chinese_and_falls_back_to_english() {
+        assert_eq!(language_from_windows_lang_id(0x0804), "zh-CN"); // Chinese (PRC)
+        assert_eq!(language_from_windows_lang_id(0x0404), "zh-CN"); // Chinese (Taiwan)
+        assert_eq!(language_from_windows_lang_id(0x0409), "en"); // English (US)
+        assert_eq!(language_from_windows_lang_id(0x0411), "en"); // Japanese
+    }
 
     #[test]
     fn ui_browser_args_stay_under_webview2_length_limit() {

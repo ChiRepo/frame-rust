@@ -104,7 +104,7 @@ pub struct MonitorWallpaperAssignment {
 pub struct AppSettings {
     /// Schema version for forward migrations.
     pub version: u32,
-    /// UI language code (`"en"` for English, `"zh-CN"` for Simplified Chinese).
+    /// UI language code (`"auto"` on first launch, then `"en"` or `"zh-CN"`).
     pub language: String,
     /// Quality preset identifier (`"low"`, `"medium"`, `"high"`, `"ultra"`, or `"custom"`).
     pub quality_preset: String,
@@ -201,7 +201,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             version: SETTINGS_SCHEMA_VERSION,
-            language: "en".to_string(),
+            language: "auto".to_string(),
             quality_preset: "high".to_string(),
             target_fps: 30,
             render_scale_percent: 100,
@@ -519,6 +519,7 @@ impl AppSettings {
     pub fn sanitize(&mut self) {
         let language = self.language.trim().to_ascii_lowercase();
         self.language = match language.as_str() {
+            "auto" => "auto".to_string(),
             "zh-cn" | "zh_cn" | "zh" | "zh-hans" => "zh-CN".to_string(),
             _ => "en".to_string(),
         };
@@ -812,9 +813,9 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_without_language_default_to_english_and_zh_cn_persists() {
+    fn old_settings_without_language_use_system_default_and_zh_cn_persists() {
         let legacy: AppSettings = serde_json::from_str(r#"{"target_fps": 45}"#).unwrap();
-        assert_eq!(legacy.language, "en");
+        assert_eq!(legacy.language, "auto");
 
         let mut cfg = AppSettings {
             language: "zh-cn".to_string(),

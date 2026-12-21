@@ -3398,6 +3398,13 @@
       });
     }
 
+    const languageSelect = document.getElementById("set-language");
+    if (languageSelect) {
+      languageSelect.addEventListener("change", () => {
+        post({ cmd: "setLanguage", language: languageSelect.value === "zh-CN" ? "zh-CN" : "en" });
+      });
+    }
+
     document.querySelectorAll("#settings-subnav .settings-subtab").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.settingsTab = btn.dataset.settingsTab || "quality";
