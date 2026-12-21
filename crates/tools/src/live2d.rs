@@ -360,7 +360,10 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
 
     let gpu_cfg = GpuContextConfig {
+        #[cfg(windows)]
         backend: GraphicsBackendPreference::Dx12,
+        #[cfg(not(windows))]
+        backend: GraphicsBackendPreference::Vulkan,
         power_profile: if high_perf {
             GpuPowerProfile::HighPerformance
         } else {

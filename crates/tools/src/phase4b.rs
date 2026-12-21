@@ -467,7 +467,10 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let mut host = DesktopHost::new(host_cfg).map_err(|e| e.to_string())?;
 
     let gpu_cfg = GpuContextConfig {
+        #[cfg(windows)]
         backend: GraphicsBackendPreference::Dx12,
+        #[cfg(not(windows))]
+        backend: GraphicsBackendPreference::Vulkan,
         dx12_presentation: Dx12PresentationMode::DirectCompositionVisual,
         power_profile: if high_perf {
             GpuPowerProfile::HighPerformance
