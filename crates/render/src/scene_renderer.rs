@@ -1177,8 +1177,9 @@ struct CompiledPass {
     animated_constants: Vec<AnimatedConstant>,
     geometry: PassGeometry,
     target: PassTarget,
-    /// Optional GPU texture copy executed immediately before this pass (for `command: "copy"`).
-    pre_copy: Option<(Arc<GpuTexture>, Arc<GpuTexture>)>,
+    /// Optional GPU texture copies executed immediately before this pass (for explicit
+    /// `command: "copy"` steps and read-write hazard snapshots such as `_rt_FullFrameBuffer`).
+    pre_copies: Vec<(Arc<GpuTexture>, Arc<GpuTexture>)>,
 }
 
 struct ScriptedF32 {
@@ -3512,7 +3513,7 @@ impl SceneRenderer {
                                 Some("nocull"),
                                 PassGeometry::LocalComposeCapture,
                                 PassTarget::Offscreen(Arc::clone(&ping_a)),
-                                None,
+                                Vec::new(),
                                 &fallback_white,
                             )
                         {
@@ -6117,9 +6118,7 @@ impl SceneRenderer {
 
             let mut run_passes = |bones_slice: Option<&[u8]>, bone_alphas_slice: Option<&[f32]>| {
                 for (pass_idx, cpass) in layer.passes.iter().enumerate() {
-                    if let Some((src, dst)) = &cpass.pre_copy
-                        && src.texture_size == dst.texture_size
-                    {
+                    if !cpass.pre_copies.is_empty() {
                         flush_scene_draws(
                             &mut pending_draws,
                             &mut encoder,
@@ -6127,25 +6126,29 @@ impl SceneRenderer {
                             &mut depth_cleared,
                             self.clear_color,
                         );
-                        encoder.copy_texture_to_texture(
-                            wgpu::TexelCopyTextureInfo {
-                                texture: &src.texture,
-                                mip_level: 0,
-                                origin: wgpu::Origin3d::ZERO,
-                                aspect: wgpu::TextureAspect::All,
-                            },
-                            wgpu::TexelCopyTextureInfo {
-                                texture: &dst.texture,
-                                mip_level: 0,
-                                origin: wgpu::Origin3d::ZERO,
-                                aspect: wgpu::TextureAspect::All,
-                            },
-                            wgpu::Extent3d {
-                                width: src.texture_size.0,
-                                height: src.texture_size.1,
-                                depth_or_array_layers: 1,
-                            },
-                        );
+                        for (src, dst) in &cpass.pre_copies {
+                            if src.texture_size == dst.texture_size {
+                                encoder.copy_texture_to_texture(
+                                    wgpu::TexelCopyTextureInfo {
+                                        texture: &src.texture,
+                                        mip_level: 0,
+                                        origin: wgpu::Origin3d::ZERO,
+                                        aspect: wgpu::TextureAspect::All,
+                                    },
+                                    wgpu::TexelCopyTextureInfo {
+                                        texture: &dst.texture,
+                                        mip_level: 0,
+                                        origin: wgpu::Origin3d::ZERO,
+                                        aspect: wgpu::TextureAspect::All,
+                                    },
+                                    wgpu::Extent3d {
+                                        width: src.texture_size.0,
+                                        height: src.texture_size.1,
+                                        depth_or_array_layers: 1,
+                                    },
+                                );
+                            }
+                        }
                     }
 
                     pass_scripted_consts.clear();
@@ -8371,6 +8374,44 @@ fn build_layer_effect_passes(
                 PassGeometry::LayerQuadUnpadded
             };
 
+            let mut pass_pre_copies: Vec<(Arc<GpuTexture>, Arc<GpuTexture>)> =
+                pending_copy.take().into_iter().collect();
+            // Prevent wgpu read-write texture usage hazards (`RESOURCE` + `COLOR_TARGET` in the
+            // same render pass, e.g. a final effect pass writing into `scene-full-framebuffer`
+            // while sampling `_rt_FullFrameBuffer`): copy the target into a scratch RT first.
+            let target_rt_opt: Option<Arc<GpuTexture>> = match &pass_target {
+                PassTarget::SceneOutput => scene_rt.cloned(),
+                PassTarget::Offscreen(rt) => Some(Arc::clone(rt)),
+                PassTarget::FinalSwapchain => None,
+            };
+            if let Some(target_rt) = target_rt_opt
+                && resolved_textures.iter().any(|t| Arc::ptr_eq(t, &target_rt))
+            {
+                let mut snap = None;
+                for slot in 0..32usize {
+                    let cand = rt_pool.get_or_alloc(
+                        gpu,
+                        target_rt.texture_size.0,
+                        target_rt.texture_size.1,
+                        slot,
+                    );
+                    if !Arc::ptr_eq(&cand, &target_rt)
+                        && !resolved_textures.iter().any(|t| Arc::ptr_eq(t, &cand))
+                    {
+                        snap = Some(cand);
+                        break;
+                    }
+                }
+                if let Some(snap_rt) = snap {
+                    for tex in &mut resolved_textures {
+                        if Arc::ptr_eq(tex, &target_rt) {
+                            *tex = Arc::clone(&snap_rt);
+                        }
+                    }
+                    pass_pre_copies.push((target_rt, snap_rt));
+                }
+            }
+
             let pass_depth = if matches!(pass_target, PassTarget::SceneOutput) {
                 scene_depth_stencil.clone()
             } else {
@@ -8395,7 +8436,7 @@ fn build_layer_effect_passes(
                 Some("nocull"),
                 geometry,
                 pass_target,
-                pending_copy.take(),
+                pass_pre_copies,
                 fallback_white,
             ) {
                 Ok(c) => c,
@@ -8483,7 +8524,7 @@ fn build_layer_effect_passes(
                     PassGeometry::LayerQuad
                 },
                 final_output_target,
-                None,
+                Vec::new(),
                 fallback_white,
             ) {
                 all_passes.push(passthrough);
@@ -8765,7 +8806,7 @@ fn compile_model3d_submesh_pass(
         cull_str,
         PassGeometry::PuppetMesh,
         PassTarget::SceneOutput,
-        None,
+        Vec::new(),
         fallback_white,
     )
 }
@@ -8840,7 +8881,7 @@ fn compile_material_pass(
         mat_pass.cullmode.as_deref(),
         geometry,
         pass_target,
-        None,
+        Vec::new(),
         fallback_white,
     )
 }
@@ -8879,7 +8920,7 @@ fn build_compiled_pass(
     cullmode: Option<&str>,
     geometry: PassGeometry,
     target: PassTarget,
-    pre_copy: Option<(Arc<GpuTexture>, Arc<GpuTexture>)>,
+    pre_copies: Vec<(Arc<GpuTexture>, Arc<GpuTexture>)>,
     fallback_white: &Arc<GpuTexture>,
 ) -> Result<CompiledPass> {
     let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -9006,7 +9047,7 @@ fn build_compiled_pass(
         animated_constants,
         geometry,
         target,
-        pre_copy,
+        pre_copies,
     })
 }
 

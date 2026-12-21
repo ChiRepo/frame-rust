@@ -2243,7 +2243,7 @@ impl UiApp {
 /// when they could not be enumerated); detached ones keep their saved assignment.
 fn rotation_targets(settings: &AppSettings, connected: Option<&BTreeSet<String>>) -> Vec<String> {
     let default_mon = settings.resolved_default_monitor();
-    if default_mon != "default" || settings.display_mode != "per_monitor" {
+    if default_mon != "default" || !settings.display_mode.eq_ignore_ascii_case("per_monitor") {
         return vec![default_mon.to_string()];
     }
     let assigned: Vec<&String> = settings

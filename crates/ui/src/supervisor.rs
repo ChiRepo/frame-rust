@@ -323,6 +323,7 @@ impl WallpaperSupervisor {
 
     /// Stops a single per-monitor worker if active (used when rescoping the default display).
     pub fn stop_monitor(&mut self, monitor_key: &str) {
+        self.terminate_retiring_children(monitor_key);
         if let Some(mut slot) = self.workers.remove(monitor_key)
             && let Some(mut child) = slot.child.take()
         {
@@ -701,6 +702,7 @@ mod tests {
         Command::new("ping")
             .args(["-n", "60", "127.0.0.1"])
             .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .expect("spawn idle child")
     }
