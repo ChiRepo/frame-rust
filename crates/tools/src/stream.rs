@@ -56,6 +56,7 @@ const MAX_CONSECUTIVE_FAILURES: usize = 6;
 pub(crate) struct ResolvedStream {
     pub video_url: String,
     pub audio_url: Option<String>,
+    pub user_agent: Option<String>,
     pub is_live: bool,
 }
 
@@ -224,6 +225,9 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
         }
         let player = VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), cfg)
             .map_err(|e| e.to_string())?;
+        if let Some(ref ua) = resolved.user_agent {
+            let _ = player.set_user_agent(ua);
+        }
         player
             .load_stream(&resolved.video_url, &load_opts)
             .map_err(|e| e.to_string())?;
@@ -285,6 +289,9 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
                     cfg.muted = true; // Additional hot-plugged monitor stays muted to avoid echo.
                     let player = VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), cfg)
                         .map_err(|e| e.to_string())?;
+                    if let Some(ref ua) = resolved.user_agent {
+                        let _ = player.set_user_agent(ua);
+                    }
                     player
                         .load_stream(&resolved.video_url, &load_opts)
                         .map_err(|e| e.to_string())?;
@@ -419,6 +426,9 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
                         include_audio: effective_include_audio,
                     };
                     for (name, player) in &players {
+                        if let Some(ref ua) = resolved.user_agent {
+                            let _ = player.set_user_agent(ua);
+                        }
                         let _ = player.load_stream(&resolved.video_url, &opts);
                         if resolved.audio_url.is_some() && effective_include_audio {
                             pending_audio.insert(name.clone(), true);
@@ -629,9 +639,26 @@ fn parse_resolved_stream_json(
         validate_stream_media_url(a_url)?;
     }
 
+    let user_agent = root
+        .get("requested_formats")
+        .and_then(Value::as_array)
+        .and_then(|reqs| reqs.first())
+        .and_then(|f| f.get("http_headers"))
+        .or_else(|| root.get("http_headers"))
+        .and_then(|h| h.get("User-Agent"))
+        .and_then(Value::as_str)
+        .map(|s| {
+            s.chars()
+                .filter(|c| !c.is_control())
+                .take(256)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty());
+
     Ok(ResolvedStream {
         video_url,
         audio_url,
+        user_agent,
         is_live,
     })
 }
