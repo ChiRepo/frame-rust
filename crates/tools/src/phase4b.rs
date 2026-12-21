@@ -3,23 +3,23 @@
 //! - `compare`: quantitative visual parity diff (PSNR, SSIM, p99 error, amplified diff PNG).
 //! - `run-scene`: live multi-monitor behind-icons scene wallpaper runner.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::collections::HashMap;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::path::Path;
 use std::path::PathBuf;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::sync::atomic::Ordering;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::time::Duration;
 use std::time::Instant;
 
 use frame_audio::{
     AudioSpectrumSnapshot, MediaMetadataSnapshot, MediaPlaybackState as AudioMediaPlaybackState,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use frame_audio::{OtherAudioMonitor, SceneSoundPlayer, SmtcMediaMonitor, WasapiLoopbackCapture};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use frame_desktop_host::{
     DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
     SystemTrayIcon, TrayCommand, enable_per_monitor_dpi_awareness, trim_process_working_set,
@@ -28,11 +28,11 @@ use frame_render::{
     Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile, GraphicsBackendPreference,
     SceneAssetSource, SceneRenderer, compare_png_files,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use frame_render::{SceneAlignment, SceneMonitorSurface, SceneQualityConfig};
 
 use crate::{has_flag, parse_str_flag};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use crate::{install_ctrlc_flag, parse_opt_u64_flag, parse_u64_flag};
 
 /// `frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--size WxH] [--time 0.0] [--we-assets <path>]`
@@ -275,7 +275,7 @@ pub(crate) fn cmd_compare(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct SceneRenderBundle {
     // Field declaration order matters: drop surfaces & renderer before gpu!
     surfaces: HashMap<String, SceneMonitorSurface>,
@@ -283,7 +283,7 @@ struct SceneRenderBundle {
     gpu: GpuContext,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl SceneRenderBundle {
     fn build(
         host: &DesktopHost,
@@ -408,7 +408,7 @@ impl SceneRenderBundle {
 }
 
 /// `frame-tools run-scene <scene-dir-or-pkg> [--fps 30] [--seconds N] [--we-assets <path>] [--synthetic] [--no-pause] [--high-perf] [--mute] [--volume 0..100]`
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let scene_path = args
         .first()

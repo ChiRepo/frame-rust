@@ -8,32 +8,35 @@ mod phase4a;
 mod phase4b;
 mod phase5;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::collections::HashMap;
 use std::env;
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::sync::Arc;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::thread;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use frame_audio::OtherAudioMonitor;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use frame_desktop_host::{
     AppPauseRule, AppRuleBehavior, DesktopHost, DesktopHostConfig, FullscreenPauseScope,
-    MonitorInfo, PausePolicy, PixelRect, SurfaceCompositionHint, Synthetic24h2Host,
-    WallpaperWindow, enable_per_monitor_dpi_awareness, enumerate_monitors,
-    inspect_desktop_hierarchy, list_top_level_shell_windows, probe_and_prepare_desktop,
-    refresh_desktop_surface,
+    PausePolicy, SurfaceCompositionHint, WallpaperWindow,
 };
 #[cfg(windows)]
+use frame_desktop_host::{
+    MonitorInfo, PixelRect, Synthetic24h2Host, enable_per_monitor_dpi_awareness,
+    enumerate_monitors, inspect_desktop_hierarchy, list_top_level_shell_windows,
+    probe_and_prepare_desktop, refresh_desktop_surface,
+};
+#[cfg(any(windows, target_os = "linux"))]
 use frame_render::{
     AnimatedColorPipeline, Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile,
     GraphicsBackendPreference, MonitorSurface,
@@ -71,7 +74,7 @@ fn main() -> ExitCode {
         }
         #[cfg(windows)]
         "bench-wgpu-24h2" => cmd_bench_wgpu_24h2(),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         "run-color" => cmd_run_color(&args[1..]),
         #[cfg(windows)]
         "run-video" => cmd_run_video(&args[1..]),
@@ -83,10 +86,10 @@ fn main() -> ExitCode {
         "shader-audit" => phase4a::cmd_shader_audit(&args[1..]),
         "render-scene" => phase4b::cmd_render_scene(&args[1..]),
         "compare" => phase4b::cmd_compare(&args[1..]),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         "run-scene" => phase4b::cmd_run_scene(&args[1..]),
         "render-live2d" => live2d::cmd_render_live2d(&args[1..]),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         "run-live2d" => live2d::cmd_run_live2d(&args[1..]),
         #[cfg(windows)]
         "run-web" => phase3::cmd_run_web(&args[1..]),
@@ -100,12 +103,17 @@ fn main() -> ExitCode {
         "run-app" => phase5::cmd_run_app(&args[1..]),
         #[cfg(windows)]
         "run-wallpaper" => phase5::cmd_run_wallpaper(&args[1..]),
-        #[cfg(not(windows))]
+        #[cfg(all(not(windows), not(target_os = "linux")))]
         "probe-desktop" | "test-gdi-embed" | "bench-wgpu-24h2" | "run-color" | "run-video"
         | "bench-video" | "run-scene" | "run-live2d" | "run-web" | "test-web-shim"
         | "probe-audio" | "run-app" | "run-wallpaper" => Err(format!(
             "{cmd} is unsupported on this platform; only headless commands are available"
         )),
+        #[cfg(target_os = "linux")]
+        "probe-desktop" | "test-gdi-embed" | "bench-wgpu-24h2" | "run-video" | "bench-video"
+        | "run-web" | "test-web-shim" | "probe-audio" | "run-app" | "run-wallpaper" => Err(
+            format!("{cmd} is unsupported on this platform; only headless commands are available"),
+        ),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -139,7 +147,7 @@ pub(crate) fn parse_u64_flag(args: &[String], flag: &str, default_val: u64) -> u
     default_val
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn parse_opt_u64_flag(args: &[String], flag: &str) -> Option<u64> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -169,7 +177,7 @@ pub(crate) fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn install_ctrlc_flag() -> Result<Arc<AtomicBool>, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_handler = Arc::clone(&stop);
@@ -429,14 +437,14 @@ fn cmd_bench_wgpu_24h2() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct RenderBundle {
     gpu: GpuContext,
     pipeline: AnimatedColorPipeline,
     surfaces: HashMap<String, MonitorSurface>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl RenderBundle {
     fn build(host: &DesktopHost, gpu_cfg: GpuContextConfig) -> Result<Self, String> {
         let windows = host.windows();
@@ -525,7 +533,7 @@ impl RenderBundle {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn cmd_run_color(args: &[String]) -> Result<(), String> {
     let fps = parse_u64_flag(args, "--fps", 30).clamp(1, 240);
     let max_seconds = parse_opt_u64_flag(args, "--seconds");
@@ -686,7 +694,7 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn build_pause_policy(
     settings: &frame_scene::AppSettings,
     fullscreen_scope: FullscreenPauseScope,
@@ -1371,7 +1379,7 @@ fn print_help() {
     );
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "linux")))]
 fn print_help() {
     eprintln!(
         "Usage: frame-tools <command> [options] (experimental Linux support)
@@ -1389,6 +1397,30 @@ fn print_help() {
           probe-desktop, test-gdi-embed, bench-wgpu-24h2, run-color, run-video,
           bench-video, run-scene, run-live2d, run-web, test-web-shim, probe-audio,
           run-app, run-wallpaper"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn print_help() {
+    eprintln!(
+        "Usage: frame-tools <command> [options] (experimental Linux support)
+        Headless commands:
+          render-scene <in> --out <png> [--size WxH] [--time SEC] [--we-assets <path>]
+          render-live2d <model3-or-dir> --out <png> [--width N] [--height N] [--time SEC]
+          pkg-extract <pkg> <out-dir>
+          tex-to-png <in> <out-dir>
+          scene-dump <in>
+          shader-audit [we-assets]
+          compare <ref> <cand> [--diff-out <png>]
+          list-library [--extra-dir <path>] [--type <kind>] [--we-assets <path>]
+          show-config [--config <path>]
+        Desktop commands (GNOME on Wayland, see docs/linux/GNOME.md):
+          run-color [--fps N] [--seconds N] [--monitor NAME] [--no-pause]
+          run-scene <scene-dir-or-pkg> [--fps N] [--seconds N] [--we-assets <path>] [--no-pause] [--high-perf] [--mute] [--volume 0..100]
+          run-live2d <model3-or-dir> [--fps N] [--seconds N] [--high-perf] [--no-pause] [--no-tray]
+        Unsupported commands:
+          probe-desktop, test-gdi-embed, bench-wgpu-24h2, run-video, bench-video,
+          run-web, test-web-shim, probe-audio, run-app, run-wallpaper"
     );
 }
 
