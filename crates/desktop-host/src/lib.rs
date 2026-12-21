@@ -5,15 +5,22 @@
 pub mod app_embed;
 #[cfg(windows)]
 pub mod embed;
-#[cfg_attr(not(windows), path = "error_unsupported.rs")]
+#[cfg_attr(
+    all(not(windows), not(target_os = "linux")),
+    path = "error_unsupported.rs"
+)]
 pub mod error;
-#[cfg_attr(not(windows), path = "host_unsupported.rs")]
+#[cfg_attr(
+    all(not(windows), not(target_os = "linux")),
+    path = "host_unsupported.rs"
+)]
+#[cfg(not(target_os = "linux"))]
 pub mod host;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod input;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod monitor;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod pause;
 #[cfg(windows)]
 pub mod raii;
@@ -22,38 +29,199 @@ pub mod tray;
 #[cfg(windows)]
 pub mod window;
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 #[cfg(windows)]
-pub use app_embed::{AppWallpaperConfig, EmbeddedAppWallpaper, reparent_window_into_host};
+pub use app_embed::{EmbeddedAppWallpaper, reparent_window_into_host};
 #[cfg(windows)]
 pub use embed::{
-    DesktopEmbedTarget, DesktopHierarchySnapshot, EmbeddingMode, SurfaceCompositionHint,
-    attach_window_to_desktop, inspect_desktop_hierarchy, list_top_level_shell_windows,
-    probe_and_prepare_desktop, refresh_desktop_surface,
+    DesktopEmbedTarget, DesktopHierarchySnapshot, EmbeddingMode, attach_window_to_desktop,
+    inspect_desktop_hierarchy, list_top_level_shell_windows, probe_and_prepare_desktop,
+    refresh_desktop_surface,
 };
 pub use error::{DesktopHostError, Result};
 #[cfg(windows)]
-pub use host::HostFrameEvents;
+pub use host::DesktopHost;
+#[cfg(all(not(windows), not(target_os = "linux")))]
 pub use host::{DesktopHost, DesktopHostConfig};
+#[cfg(any(windows, target_os = "linux"))]
+pub use input::{CursorSnapshot, project_cursor_to_monitors};
 #[cfg(windows)]
-pub use input::{
-    CursorSnapshot, poll_left_mouse_button, project_cursor_to_monitors, register_raw_mouse_input,
-    sample_cursor_snapshot,
-};
+pub use input::{poll_left_mouse_button, register_raw_mouse_input, sample_cursor_snapshot};
+#[cfg(any(windows, target_os = "linux"))]
+pub use monitor::{DEFAULT_DPI, MonitorInfo, MonitorTopologyDiff, PixelRect};
 #[cfg(windows)]
 pub use monitor::{
-    DEFAULT_DPI, MonitorInfo, MonitorTopologyDiff, PixelRect, enable_per_monitor_dpi_awareness,
-    enumerate_monitors, map_screen_rect_to_parent,
+    enable_per_monitor_dpi_awareness, enumerate_monitors, map_screen_rect_to_parent,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use pause::{
     AppPauseRule, AppRuleBehavior, FullscreenPauseScope, PausePolicy, PauseReason, PauseSignals,
-    evaluate_app_rule_mute, evaluate_pause_states, query_battery_saver_active,
-    query_on_battery_power, sample_live_pause_signals,
+    evaluate_app_rule_mute, evaluate_pause_states,
 };
 #[cfg(windows)]
-pub use tray::{SystemTrayIcon, TrayCommand};
+pub use pause::{query_battery_saver_active, query_on_battery_power, sample_live_pause_signals};
 #[cfg(windows)]
-pub use window::{EmbeddedWindowInspection, Synthetic24h2Host, WallpaperWindow};
+pub use tray::SystemTrayIcon;
+#[cfg(windows)]
+pub use window::{Synthetic24h2Host, WallpaperWindow};
+
+#[cfg(target_os = "linux")]
+pub use linux::{
+    DesktopEmbedTarget, DesktopHierarchySnapshot, DesktopHost, EmbeddedAppWallpaper, EmbeddingMode,
+    NativeWindowHandle, Synthetic24h2Host, SystemTrayIcon, WallpaperWindow,
+    enable_per_monitor_dpi_awareness, enumerate_monitors, inspect_desktop_hierarchy,
+    list_top_level_shell_windows, lower_process_priority_below_normal,
+    lower_process_tree_priority_below_normal, poll_left_mouse_button, probe_and_prepare_desktop,
+    refresh_desktop_surface, signal_named_event, trim_process_tree_working_sets,
+    trim_process_working_set,
+};
+
+#[cfg(any(windows, target_os = "linux"))]
+use std::collections::HashMap;
+#[cfg(any(windows, target_os = "linux"))]
+use std::path::{Path, PathBuf};
+#[cfg(any(windows, target_os = "linux"))]
+use std::sync::Arc;
+#[cfg(any(windows, target_os = "linux"))]
+use std::time::Duration;
+
+#[cfg(any(windows, target_os = "linux"))]
+/// High-level events produced by [`DesktopHost::poll_events`].
+#[derive(Debug, Default)]
+pub struct HostFrameEvents {
+    /// Monitor topology diff (if displays were added, resized, DPI-changed, or removed).
+    pub topology_diff: MonitorTopologyDiff,
+    /// `true` if `explorer.exe` restarted and all wallpaper windows were re-embedded.
+    pub explorer_reattached: bool,
+    /// Latest cursor snapshot if the cursor moved or changed monitor.
+    pub cursor: Option<CursorSnapshot>,
+    /// Current per-monitor pause reasons keyed by monitor device name.
+    pub pause_states: Arc<HashMap<String, PauseReason>>,
+    /// `true` if a user-defined per-app rule requests muting audio while the current foreground
+    /// application is active.
+    pub app_rule_mute: bool,
+    /// `true` if `WM_QUIT` was received.
+    pub quit_requested: bool,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl HostFrameEvents {
+    /// Returns `true` if every monitor in `pause_states` is currently paused.
+    #[must_use]
+    pub fn all_monitors_paused(&self) -> bool {
+        !self.pause_states.is_empty() && self.pause_states.values().all(|r| r.is_paused())
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+/// Configuration for [`DesktopHost`].
+#[derive(Debug, Clone)]
+pub struct DesktopHostConfig {
+    /// Composition style applied to child wallpaper windows on Windows 11 24H2.
+    pub composition_hint: SurfaceCompositionHint,
+    /// Fullscreen / battery saver / lock-screen pause policy.
+    pub pause_policy: PausePolicy,
+    /// Enable background Raw Input cursor tracking (`RIDEV_INPUTSINK`).
+    pub enable_raw_mouse_input: bool,
+    /// Use a synthetic 24H2 host window instead of live Explorer `Progman` (for tests/sandboxes).
+    pub synthetic_host: bool,
+    /// Optional Windows display device name (e.g. `\\.\DISPLAY1`) to bind only one monitor
+    /// when running independent per-monitor wallpaper workers.
+    pub target_monitor: Option<String>,
+    /// Keep newly created embedded windows hidden until [`DesktopHost::reveal_windows`] is called
+    /// after frame 1 presents, eliminating empty desktop flashes during wallpaper transitions.
+    pub start_hidden: bool,
+    /// Stretch a single virtual-desktop-spanning wallpaper window across all connected displays.
+    pub span_all_monitors: bool,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl Default for DesktopHostConfig {
+    fn default() -> Self {
+        Self {
+            composition_hint: SurfaceCompositionHint::DirectCompositionChild,
+            pause_policy: PausePolicy::default(),
+            enable_raw_mouse_input: true,
+            synthetic_host: false,
+            target_monitor: None,
+            start_hidden: false,
+            span_all_monitors: false,
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+/// Presentation surface hint controlling extended styles when embedding a child HWND.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceCompositionHint {
+    /// Classic GDI or `DxgiFromHwnd` swapchain; adds `WS_EX_LAYERED` + opaque alpha on 24H2.
+    LayeredChild,
+    /// DirectComposition (`wgpu` `DxgiFromVisual` / `CreateSwapChainForComposition`);
+    /// uses `WS_EX_NOREDIRECTIONBITMAP` (or `WS_EX_LAYERED` fallback if requested).
+    DirectCompositionChild,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+/// User action triggered from the Windows system tray icon menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayCommand {
+    /// User clicked "Open frame-rust" or double-clicked the tray icon in UI mode.
+    OpenUi,
+    /// User clicked "Next Wallpaper" in UI mode.
+    NextWallpaper,
+    /// User clicked "Pause Wallpaper" / "Resume Wallpaper".
+    TogglePause,
+    /// User clicked "Mute Audio" / "Unmute Audio".
+    ToggleMute,
+    /// User clicked "Reload Wallpaper".
+    Reload,
+    /// User clicked "Exit frame-rust".
+    Exit,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+/// Live Win32 verification state of an embedded `WallpaperWindow`.
+#[derive(Debug, Clone)]
+pub struct EmbeddedWindowInspection {
+    /// Window handle.
+    pub hwnd: isize,
+    /// Reported parent HWND (`Progman` or `WorkerW`).
+    pub parent: Option<isize>,
+    /// Sibling window immediately in front in Z-order (expected: `SHELLDLL_DefView` on 24H2).
+    pub prev_in_z_order: Option<isize>,
+    /// Actual screen bounds reported by `GetWindowRect`.
+    pub screen_rect: Option<PixelRect>,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+/// Configuration for launching and embedding an Application wallpaper executable.
+#[derive(Debug, Clone)]
+pub struct AppWallpaperConfig {
+    /// Path to the executable (`.exe`).
+    pub executable: PathBuf,
+    /// Optional working directory (defaults to executable's parent directory).
+    pub working_dir: Option<PathBuf>,
+    /// Optional command-line arguments passed to the application.
+    pub args: Vec<String>,
+    /// Maximum time to wait for the child process to create a visible top-level window.
+    pub window_discover_timeout: Duration,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl AppWallpaperConfig {
+    /// Creates a config targeting `executable` with a 5-second window discovery timeout.
+    #[must_use]
+    pub fn new(executable: PathBuf) -> Self {
+        Self {
+            working_dir: executable.parent().map(Path::to_path_buf),
+            executable,
+            args: Vec::new(),
+            window_discover_timeout: Duration::from_secs(5),
+        }
+    }
+}
 
 /// Hints Windows to trim unused load-time heap pages from this process's working set
 /// (via `SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0)`).
