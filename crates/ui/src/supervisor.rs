@@ -5,7 +5,7 @@
 //! Scene, Video, Web, or Application wallpapers on each display simultaneously with 100%
 //! crash isolation and zero leaked processes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -252,8 +252,9 @@ impl WallpaperSupervisor {
                 }
             };
 
-        // Keep at most the latest displaced worker(s) overlapping; kill any older stale retiring ones.
-        self.terminate_retiring_children();
+        // Keep retiring overlap workers for other displays alive; only clear stale retiring
+        // workers targeting this same monitor (or all monitors when switching to/from `"default"`).
+        self.terminate_retiring_for_monitor(&key);
         if !old_children.is_empty() {
             let mut ready_opt = ready_event;
             let now = Instant::now();
@@ -322,6 +323,7 @@ impl WallpaperSupervisor {
 
     /// Stops a single per-monitor worker if active (used when rescoping the default display).
     pub fn stop_monitor(&mut self, monitor_key: &str) {
+        self.terminate_retiring_for_monitor(monitor_key);
         if let Some(mut slot) = self.workers.remove(monitor_key)
             && let Some(mut child) = slot.child.take()
         {
@@ -354,6 +356,14 @@ impl WallpaperSupervisor {
         self.workers
             .get("default")
             .or_else(|| self.workers.values().next())
+            .map(|s| s.wallpaper_path.as_path())
+    }
+
+    /// Returns the active wallpaper path currently running on a specific `monitor_key`.
+    #[must_use]
+    pub fn active_path_for(&self, monitor_key: &str) -> Option<&Path> {
+        self.workers
+            .get(monitor_key)
             .map(|s| s.wallpaper_path.as_path())
     }
 
@@ -418,21 +428,27 @@ impl WallpaperSupervisor {
         if self.retiring.is_empty() {
             return;
         }
-        let any_signaled = self.retiring.iter().any(|r| {
-            r.ready_event
-                .as_ref()
-                .is_some_and(OwnedNamedEvent::is_signaled)
-        });
+        let signaled_keys: BTreeSet<String> = self
+            .retiring
+            .iter()
+            .filter(|r| {
+                r.ready_event
+                    .as_ref()
+                    .is_some_and(OwnedNamedEvent::is_signaled)
+            })
+            .map(|r| r.monitor_key.clone())
+            .collect();
         let mut idx = 0;
         while idx < self.retiring.len() {
             let r = &mut self.retiring[idx];
+            let ready = signaled_keys.contains(&r.monitor_key);
             let replacement_gone = self
                 .workers
                 .get(&r.monitor_key)
                 .is_none_or(|s| s.child.is_none());
             let timed_out = r.started_at.elapsed() >= RETIRING_WORKER_MAX_WAIT;
             let already_exited = matches!(r.child.try_wait(), Ok(Some(_)) | Err(_));
-            if already_exited || any_signaled || replacement_gone || timed_out {
+            if already_exited || ready || replacement_gone || timed_out {
                 let mut retired = self.retiring.swap_remove(idx);
                 if !already_exited {
                     let _ = retired.child.kill();
@@ -578,6 +594,19 @@ impl WallpaperSupervisor {
         Ok(child)
     }
 
+    fn terminate_retiring_for_monitor(&mut self, monitor_key: &str) {
+        let mut idx = 0;
+        while idx < self.retiring.len() {
+            if retiring_matches_monitor(&self.retiring[idx].monitor_key, monitor_key) {
+                let mut retired = self.retiring.swap_remove(idx);
+                let _ = retired.child.kill();
+                let _ = retired.child.wait();
+            } else {
+                idx += 1;
+            }
+        }
+    }
+
     fn terminate_retiring_children(&mut self) {
         for mut r in self.retiring.drain(..) {
             let _ = r.child.kill();
@@ -622,6 +651,10 @@ fn read_last_worker_error_line() -> Option<String> {
                 trimmed.to_string()
             }
         })
+}
+
+fn retiring_matches_monitor(retiring_key: &str, target_key: &str) -> bool {
+    target_key == "default" || retiring_key == "default" || retiring_key == target_key
 }
 
 fn terminate_slot(slot: &mut WorkerSlot) {
@@ -684,5 +717,14 @@ mod tests {
         assert_eq!(st.worker_count, 0);
         assert!(st.pid.is_none());
         assert!(!st.paused);
+    }
+
+    #[test]
+    fn retiring_monitor_scope_isolates_distinct_displays() {
+        assert!(retiring_matches_monitor(r"\\.\DISPLAY1", r"\\.\DISPLAY1"));
+        assert!(!retiring_matches_monitor(r"\\.\DISPLAY1", r"\\.\DISPLAY2"));
+        assert!(retiring_matches_monitor("default", r"\\.\DISPLAY2"));
+        assert!(retiring_matches_monitor(r"\\.\DISPLAY1", "default"));
+        assert!(retiring_matches_monitor("default", "default"));
     }
 }
