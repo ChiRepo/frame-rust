@@ -14,8 +14,10 @@ frame-pkg = { path = "../pkg" }
 frame-render = { path = "../render" }
 frame-scene = { path = "../scene" }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 frame-desktop-host = { path = "../desktop-host" }
-frame-video = { path = "../video" }
 ctrlc = "3.5.4"
+frame-video = { path = "../video" }
+
+[target.'cfg(windows)'.dependencies]
 frame-web = { path = "../web" }

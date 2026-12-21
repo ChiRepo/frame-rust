@@ -77,6 +77,117 @@ type FnWaitEvent = unsafe extern "C" fn(*mut RawMpvHandle, c_double) -> *const M
 type FnErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
 type FnFree = unsafe extern "C" fn(*mut c_void);
 
+/// Opaque `mpv_render_context` C struct (`include/mpv/render.h`).
+#[cfg(target_os = "linux")]
+#[repr(C)]
+pub struct RawRenderContext {
+    _private: [u8; 0],
+}
+
+/// `enum mpv_render_param_type` values from `render.h` (only those used here).
+#[cfg(target_os = "linux")]
+pub mod render_param {
+    use std::ffi::c_int;
+
+    /// `MPV_RENDER_PARAM_INVALID`: terminates a parameter array.
+    pub const INVALID: c_int = 0;
+    /// `MPV_RENDER_PARAM_API_TYPE`: `char*`, e.g. [`super::RENDER_API_TYPE_OPENGL`].
+    pub const API_TYPE: c_int = 1;
+    /// `MPV_RENDER_PARAM_OPENGL_INIT_PARAMS`: `mpv_opengl_init_params*`.
+    pub const OPENGL_INIT_PARAMS: c_int = 2;
+    /// `MPV_RENDER_PARAM_OPENGL_FBO`: `mpv_opengl_fbo*`.
+    pub const OPENGL_FBO: c_int = 3;
+    /// `MPV_RENDER_PARAM_FLIP_Y`: `int*`.
+    pub const FLIP_Y: c_int = 4;
+    /// `MPV_RENDER_PARAM_WL_DISPLAY`: `struct wl_display*`.
+    pub const WL_DISPLAY: c_int = 9;
+}
+
+/// `MPV_RENDER_API_TYPE_OPENGL` (`"opengl"`), NUL-terminated for C.
+#[cfg(target_os = "linux")]
+pub const RENDER_API_TYPE_OPENGL: &[u8] = b"opengl\0";
+
+/// `MPV_RENDER_UPDATE_FRAME`: a new video frame must be rendered.
+#[cfg(target_os = "linux")]
+pub const MPV_RENDER_UPDATE_FRAME: u64 = 1;
+
+/// `struct mpv_render_param`: one `(type, data)` entry of a parameter array.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MpvRenderParam {
+    /// `enum mpv_render_param_type` value (see [`render_param`]).
+    pub kind: c_int,
+    /// Type-specific payload pointer.
+    pub data: *mut c_void,
+}
+
+/// Callback type of `mpv_opengl_init_params::get_proc_address`.
+#[cfg(target_os = "linux")]
+pub type GetProcAddressFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void;
+
+/// `struct mpv_opengl_init_params`.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MpvOpenglInitParams {
+    /// Resolves OpenGL function names; called on the thread creating the render context.
+    pub get_proc_address: GetProcAddressFn,
+    /// Opaque pointer passed as the first argument of `get_proc_address`.
+    pub get_proc_address_ctx: *mut c_void,
+}
+
+/// `struct mpv_opengl_fbo`.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MpvOpenglFbo {
+    /// Framebuffer object name (`0` renders into the default framebuffer).
+    pub fbo: c_int,
+    /// Framebuffer width in pixels.
+    pub w: c_int,
+    /// Framebuffer height in pixels.
+    pub h: c_int,
+    /// Internal texture format; `0` lets mpv assume a default.
+    pub internal_format: c_int,
+}
+
+/// Update callback of `mpv_render_context_set_update_callback`. It may be called from any mpv
+/// thread and must only signal; calling back into mpv from it is forbidden.
+#[cfg(target_os = "linux")]
+pub type RenderUpdateFn = unsafe extern "C" fn(*mut c_void);
+
+/// Names of the render-API symbols resolved (optionally) from `libmpv`, in resolution order.
+#[cfg(target_os = "linux")]
+pub const RENDER_API_SYMBOLS: [&str; 5] = [
+    "mpv_render_context_create",
+    "mpv_render_context_set_update_callback",
+    "mpv_render_context_update",
+    "mpv_render_context_render",
+    "mpv_render_context_free",
+];
+
+/// Resolved `mpv_render_context_*` entry points (`include/mpv/render.h`).
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub struct RenderApi {
+    /// `mpv_render_context_create`.
+    pub create: unsafe extern "C" fn(
+        *mut *mut RawRenderContext,
+        *mut RawMpvHandle,
+        *mut MpvRenderParam,
+    ) -> c_int,
+    /// `mpv_render_context_set_update_callback`.
+    pub set_update_callback:
+        unsafe extern "C" fn(*mut RawRenderContext, Option<RenderUpdateFn>, *mut c_void),
+    /// `mpv_render_context_update`: returns `mpv_render_update_flag` bits.
+    pub update: unsafe extern "C" fn(*mut RawRenderContext) -> u64,
+    /// `mpv_render_context_render`.
+    pub render: unsafe extern "C" fn(*mut RawRenderContext, *mut MpvRenderParam) -> c_int,
+    /// `mpv_render_context_free`.
+    pub free: unsafe extern "C" fn(*mut RawRenderContext),
+}
+
 /// Dynamically loaded `libmpv` shared library (`libmpv-2.dll` / `mpv-2.dll`) with
 /// resolved C API v2.x function pointers.
 pub struct MpvLibrary {
@@ -97,6 +208,9 @@ pub struct MpvLibrary {
     fn_wait_event: FnWaitEvent,
     fn_error_string: FnErrorString,
     fn_free: FnFree,
+    /// Render API entry points; `None` when this `libmpv` build does not export all of them.
+    #[cfg(target_os = "linux")]
+    render_api: Option<RenderApi>,
 }
 
 impl std::fmt::Debug for MpvLibrary {
@@ -112,6 +226,8 @@ impl std::fmt::Debug for MpvLibrary {
 }
 
 /// Builds the deterministic DLL search list for `libmpv-2.dll` / `mpv-2.dll`.
+///
+/// On Linux the list ends with the bare names `libmpv.so.2` then `libmpv.so`, which `dlopen` resolves via the system library path.
 #[must_use]
 pub fn candidate_mpv_dll_paths(explicit_override: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
@@ -131,10 +247,20 @@ pub fn candidate_mpv_dll_paths(explicit_override: Option<&Path>) -> Vec<PathBuf>
         paths.push(dir.join("bin").join("libmpv-2.dll"));
         paths.push(dir.join("bin").join("mpv-2.dll"));
     }
-    paths.push(PathBuf::from("third_party/mpv/libmpv-2.dll"));
-    paths.push(PathBuf::from("third_party/mpv/mpv-2.dll"));
+    // CWD-relative candidates stay Windows-only: on Linux `dlopen` resolves a path with a `/`
+    // against the working directory, which would let a planted file be loaded.
+    #[cfg(windows)]
+    {
+        paths.push(PathBuf::from("third_party/mpv/libmpv-2.dll"));
+        paths.push(PathBuf::from("third_party/mpv/mpv-2.dll"));
+    }
     paths.push(PathBuf::from("libmpv-2.dll"));
     paths.push(PathBuf::from("mpv-2.dll"));
+    #[cfg(target_os = "linux")]
+    {
+        paths.push(PathBuf::from("libmpv.so.2"));
+        paths.push(PathBuf::from("libmpv.so"));
+    }
     paths
 }
 
@@ -170,6 +296,8 @@ impl MpvLibrary {
         // and never dropped before any `MpvHandle` referencing `Arc<MpvLibrary>`.
         unsafe {
             let fn_version: FnClientApiVersion = load_sym(&lib, b"mpv_client_api_version\0")?;
+            // `c_ulong` is `u32` on Windows but already `u64` on 64-bit Linux.
+            #[allow(clippy::useless_conversion)]
             let version = u64::from(fn_version());
             let api_major = version >> 16;
             let api_minor = version & 0xFFFF;
@@ -196,6 +324,9 @@ impl MpvLibrary {
             let fn_error_string: FnErrorString = load_sym(&lib, b"mpv_error_string\0")?;
             let fn_free: FnFree = load_sym(&lib, b"mpv_free\0")?;
 
+            #[cfg(target_os = "linux")]
+            let render_api = load_render_api(&lib);
+
             tracing::info!(
                 path = %loaded_path.display(),
                 api_major,
@@ -220,6 +351,8 @@ impl MpvLibrary {
                 fn_wait_event,
                 fn_error_string,
                 fn_free,
+                #[cfg(target_os = "linux")]
+                render_api,
             })
         }
     }
@@ -249,7 +382,14 @@ impl MpvLibrary {
         })
     }
 
-    fn error_string(&self, code: c_int) -> String {
+    /// Returns the render-API entry points, or `None` if this `libmpv` lacks them.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub const fn render_api(&self) -> Option<&RenderApi> {
+        self.render_api.as_ref()
+    }
+
+    pub(crate) fn error_string(&self, code: c_int) -> String {
         // SAFETY: `mpv_error_string` returns a static NUL-terminated UTF-8 string for any `code`.
         let ptr = unsafe { (self.fn_error_string)(code) };
         if ptr.is_null() {
@@ -259,6 +399,22 @@ impl MpvLibrary {
         unsafe { CStr::from_ptr(ptr) }
             .to_string_lossy()
             .into_owned()
+    }
+}
+
+/// Resolves the five render-API symbols; all must be present or the API counts as absent.
+#[cfg(target_os = "linux")]
+fn load_render_api(lib: &Library) -> Option<RenderApi> {
+    // SAFETY: Each signature matches the corresponding declaration in `include/mpv/render.h`;
+    // the pointers stay valid because `lib` is retained inside `MpvLibrary`.
+    unsafe {
+        Some(RenderApi {
+            create: load_sym(lib, b"mpv_render_context_create\0").ok()?,
+            set_update_callback: load_sym(lib, b"mpv_render_context_set_update_callback\0").ok()?,
+            update: load_sym(lib, b"mpv_render_context_update\0").ok()?,
+            render: load_sym(lib, b"mpv_render_context_render\0").ok()?,
+            free: load_sym(lib, b"mpv_render_context_free\0").ok()?,
+        })
     }
 }
 
@@ -286,6 +442,12 @@ pub struct MpvHandle {
 }
 
 impl MpvHandle {
+    /// Returns the raw `mpv_handle*` (valid while `self` lives) for the render API.
+    #[cfg(target_os = "linux")]
+    pub(crate) const fn as_raw(&self) -> *mut RawMpvHandle {
+        self.raw
+    }
+
     /// Calls `mpv_initialize` after all pre-init options (like `wid`, `vo`, `hwdec`) are set.
     pub fn initialize(&self) -> Result<()> {
         // SAFETY: `self.raw` is a valid live `mpv_handle`.
@@ -498,11 +660,48 @@ mod tests {
         let custom = Path::new("C:/custom/libmpv-2.dll");
         let list = candidate_mpv_dll_paths(Some(custom));
         assert_eq!(list[0], custom);
+        #[cfg(windows)]
         assert!(
             list.iter()
                 .any(|p| p == Path::new("third_party/mpv/libmpv-2.dll"))
         );
+        #[cfg(not(windows))]
+        assert!(!list.iter().any(|p| p.starts_with("third_party")));
         assert!(list.iter().any(|p| p == Path::new("mpv-2.dll")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn candidate_paths_end_with_linux_sonames() {
+        let list = candidate_mpv_dll_paths(None);
+        let n = list.len();
+        assert_eq!(list[n - 2], Path::new("libmpv.so.2"));
+        assert_eq!(list[n - 1], Path::new("libmpv.so"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn render_api_symbol_names_match_the_documented_functions() {
+        assert_eq!(
+            RENDER_API_SYMBOLS,
+            [
+                "mpv_render_context_create",
+                "mpv_render_context_set_update_callback",
+                "mpv_render_context_update",
+                "mpv_render_context_render",
+                "mpv_render_context_free",
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn render_param_layouts_match_the_c_structs() {
+        use std::mem::size_of;
+        assert_eq!(size_of::<MpvOpenglFbo>(), 16);
+        assert_eq!(size_of::<MpvOpenglInitParams>(), 2 * size_of::<usize>());
+        assert_eq!(size_of::<MpvRenderParam>(), 2 * size_of::<usize>());
+        assert_eq!(render_param::WL_DISPLAY, 9);
     }
 
     #[test]

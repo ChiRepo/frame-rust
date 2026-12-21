@@ -1,15 +1,15 @@
 //! Native Live2D Cubism wallpaper CLI runners (`run-live2d` and `render-live2d`).
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::sync::atomic::Ordering;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::time::Duration;
 use std::time::Instant;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use frame_desktop_host::{
     DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
     SystemTrayIcon, TrayCommand, enable_per_monitor_dpi_awareness, trim_process_working_set,
@@ -18,14 +18,14 @@ use frame_render::{
     Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile, Live2DRenderer,
     parse_live2d_bg_color,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use frame_render::{
     GraphicsBackendPreference, RenderError, SceneAlignment, SceneMonitorSurface,
     SurfaceAcquireFailure,
 };
 use frame_scene::{AppSettings, WallpaperProject};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use crate::{has_flag, install_ctrlc_flag, parse_opt_u64_flag};
 use crate::{parse_str_flag, parse_u64_flag};
 
@@ -201,7 +201,7 @@ pub(crate) fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct Live2DRenderBundle {
     // Drop surfaces & renderer before gpu!
     surfaces: HashMap<String, SceneMonitorSurface>,
@@ -209,7 +209,7 @@ struct Live2DRenderBundle {
     gpu: GpuContext,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl Live2DRenderBundle {
     fn build(
         host: &DesktopHost,
@@ -305,7 +305,7 @@ impl Live2DRenderBundle {
 }
 
 /// `frame-tools run-live2d <model3-or-dir> [--fps 30] [--seconds N] [--high-perf] [--no-pause] [--no-tray]`
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     let input = args
         .first()
@@ -360,7 +360,10 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
 
     let gpu_cfg = GpuContextConfig {
+        #[cfg(windows)]
         backend: GraphicsBackendPreference::Dx12,
+        #[cfg(not(windows))]
+        backend: GraphicsBackendPreference::Vulkan,
         power_profile: if high_perf {
             GpuPowerProfile::HighPerformance
         } else {
