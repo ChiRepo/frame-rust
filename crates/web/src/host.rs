@@ -67,6 +67,9 @@ pub struct WebWallpaperConfig {
     pub render_scale_percent: u8,
     /// Prefer high-performance discrete GPU for WebGL instead of integrated `low-power` GPU.
     pub high_perf_gpu: bool,
+    /// Monitor DPI scale factor (`dpi_x / 96.0`, e.g. `1.0`, `1.25`, `1.5`, `2.0`) used to
+    /// convert physical monitor pixels into Chromium CSS viewport coordinates for native CDP input.
+    pub dpi_scale: f32,
 }
 
 /// Hosted WebView2 child view rendering a Wallpaper Engine HTML/JS wallpaper inside a monitor HWND.
@@ -74,6 +77,7 @@ pub struct WebWallpaperView {
     // Field declaration order matters: drop `webview` before `_web_context`.
     webview: WebView,
     _web_context: WebContext,
+    dpi_scale: f32,
     paused: bool,
     muted: bool,
     wants_audio: bool,
@@ -245,6 +249,7 @@ impl WebWallpaperView {
         Ok(Self {
             webview,
             _web_context: web_context,
+            dpi_scale: config.dpi_scale.max(0.5),
             paused: false,
             muted: config.muted,
             wants_audio: false,
@@ -265,6 +270,11 @@ impl WebWallpaperView {
         self.webview
             .set_bounds(bounds)
             .map_err(|e| WebError::WebView(e.to_string()))
+    }
+
+    /// Updates the monitor DPI scale factor after a display scaling change.
+    pub fn set_dpi_scale(&mut self, dpi_scale: f32) {
+        self.dpi_scale = dpi_scale.max(0.5);
     }
 
     /// Pauses or resumes the web wallpaper, invoking `wallpaperPropertyListener.setPaused`
@@ -476,6 +486,47 @@ impl WebWallpaperView {
             .map_err(|e| WebError::WebView(e.to_string()))
     }
 
+    /// Dispatches a trusted browser-level mouse event via WebView2 CDP `Input.dispatchMouseEvent`.
+    ///
+    /// Routing through Chromium's browser-process `InputRouter` handles hit-testing, CSS `:hover`,
+    /// pointer capture, and cross-origin `<iframe>` wallpapers (e.g. Elastic Man) without stealing
+    /// desktop focus or violating the Same-Origin Policy.
+    fn dispatch_cdp_mouse_event(
+        &self,
+        event_type: &str,
+        local_x: i32,
+        local_y: i32,
+        button: &str,
+        buttons: u8,
+        click_count: u8,
+    ) -> Result<()> {
+        let params_json = format_cdp_mouse_params(
+            event_type,
+            local_x,
+            local_y,
+            self.dpi_scale,
+            button,
+            buttons,
+            click_count,
+        );
+        let method_w: Vec<u16> = "Input.dispatchMouseEvent\0".encode_utf16().collect();
+        let params_w: Vec<u16> = params_json
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let core = self.webview.webview();
+        // SAFETY: `method_w` and `params_w` are valid NUL-terminated UTF-16 buffers for the
+        // duration of `CallDevToolsProtocolMethod`; `None` is a valid optional completion handler.
+        unsafe {
+            core.CallDevToolsProtocolMethod(
+                windows_core::PCWSTR(method_w.as_ptr()),
+                windows_core::PCWSTR(params_w.as_ptr()),
+                None,
+            )
+        }
+        .map_err(|e| WebError::WebView(e.to_string()))
+    }
+
     /// Forwards a monitor-local mouse move event (physical pixels + button bitmask) into the DOM.
     pub fn forward_mouse_move(&self, local_x: i32, local_y: i32) -> Result<()> {
         self.forward_mouse_move_with_buttons(local_x, local_y, 0)
@@ -488,6 +539,13 @@ impl WebWallpaperView {
         local_y: i32,
         buttons: u8,
     ) -> Result<()> {
+        let button = if buttons != 0 { "left" } else { "none" };
+        if self
+            .dispatch_cdp_mouse_event("mouseMoved", local_x, local_y, button, buttons, 0)
+            .is_ok()
+        {
+            return Ok(());
+        }
         let js = format!(
             "window.__frameBridge && window.__frameBridge.dispatchMouseMove({local_x}, {local_y}, {buttons});"
         );
@@ -498,6 +556,17 @@ impl WebWallpaperView {
 
     /// Forwards a primary mouse button press or release (plus `click` on release) into the DOM.
     pub fn forward_mouse_button(&self, local_x: i32, local_y: i32, is_down: bool) -> Result<()> {
+        let ev_type = if is_down {
+            "mousePressed"
+        } else {
+            "mouseReleased"
+        };
+        if self
+            .dispatch_cdp_mouse_event(ev_type, local_x, local_y, "left", u8::from(is_down), 1)
+            .is_ok()
+        {
+            return Ok(());
+        }
         let flag = if is_down { "true" } else { "false" };
         let js = format!(
             "window.__frameBridge && window.__frameBridge.dispatchMouseButton({local_x}, {local_y}, {flag});"
@@ -506,6 +575,23 @@ impl WebWallpaperView {
             .evaluate_script(&js)
             .map_err(|e| WebError::WebView(e.to_string()))
     }
+}
+
+fn format_cdp_mouse_params(
+    event_type: &str,
+    local_x: i32,
+    local_y: i32,
+    dpi_scale: f32,
+    button: &str,
+    buttons: u8,
+    click_count: u8,
+) -> String {
+    let scale = f64::from(dpi_scale.max(0.5));
+    let css_x = f64::from(local_x) / scale;
+    let css_y = f64::from(local_y) / scale;
+    format!(
+        r#"{{"type":"{event_type}","x":{css_x:.2},"y":{css_y:.2},"button":"{button}","buttons":{buttons},"clickCount":{click_count}}}"#
+    )
 }
 
 /// Resolves either a WE web wallpaper folder (with `project.json`) or a direct `.html` file
@@ -551,7 +637,7 @@ pub fn resolve_web_wallpaper_input(
 
 #[cfg(test)]
 mod tests {
-    use super::WEB_WALLPAPER_BROWSER_ARGS;
+    use super::{WEB_WALLPAPER_BROWSER_ARGS, format_cdp_mouse_params};
 
     #[test]
     fn web_wallpaper_browser_args_stay_under_webview2_length_limit() {
@@ -560,5 +646,17 @@ mod tests {
             "WEB_WALLPAPER_BROWSER_ARGS length {} risks WebView2 0x80070490",
             WEB_WALLPAPER_BROWSER_ARGS.len()
         );
+    }
+
+    #[test]
+    fn cdp_mouse_params_scale_physical_pixels_to_css_coordinates() {
+        let json = format_cdp_mouse_params("mousePressed", 1500, 750, 1.5, "left", 1, 1);
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(parsed["type"], "mousePressed");
+        assert_eq!(parsed["x"].as_f64(), Some(1000.0));
+        assert_eq!(parsed["y"].as_f64(), Some(500.0));
+        assert_eq!(parsed["button"], "left");
+        assert_eq!(parsed["buttons"], 1);
+        assert_eq!(parsed["clickCount"], 1);
     }
 }

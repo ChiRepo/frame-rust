@@ -852,6 +852,7 @@ dependencies = [
  "raw-window-handle",
  "serde_json",
  "tracing",
+ "windows-core 0.62.2",
  "wry",
 ]
 
