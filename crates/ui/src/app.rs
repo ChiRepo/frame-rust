@@ -8,14 +8,15 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use frame_desktop_host::{
-    SystemTrayIcon, TrayCommand, enable_per_monitor_dpi_awareness, enumerate_monitors,
+    SystemTrayIcon, TrayCommand, TrayLabels, enable_per_monitor_dpi_awareness, enumerate_monitors,
     trim_process_working_set,
 };
 use frame_scene::{AppSettings, normalize_wallpaper_key, scan_wallpaper_library};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{
@@ -25,6 +26,7 @@ use wry::{
 
 use crate::catalog::{install_catalog_wallpaper, list_free_catalog};
 use crate::hotkeys::{GlobalHotkeys, HotkeyAction};
+use crate::i18n::{tr_fmt, tr_or};
 use crate::instance::SingleInstanceGuard;
 use crate::ipc::{
     UiRequest, UiSettingsDto, UiStateSnapshot, UiToast, UiWallpaperItem, build_library_items,
@@ -149,6 +151,7 @@ const UI_BROWSER_ARGS: &str = "\
 impl UiSession {
     fn open(
         previews: PreviewRegistry,
+        language: Arc<RwLock<String>>,
         ipc_inbox: Arc<Mutex<Vec<UiRequest>>>,
         devtools: bool,
     ) -> Result<Self, String> {
@@ -181,7 +184,9 @@ impl UiSession {
             .with_https_scheme(true)
             .with_additional_browser_args(ui_browser_args)
             .with_custom_protocol(UI_PROTOCOL_SCHEME.to_string(), move |_id, req| {
-                serve_ui_request(&previews, &req)
+                let language_guard = language.read().ok();
+                let language_code = language_guard.as_ref().map_or("en", |guard| guard.as_str());
+                serve_ui_request(&previews, language_code, &req)
             })
             .with_drag_drop_handler(move |ev| {
                 match ev {
@@ -369,6 +374,7 @@ pub struct UiApp {
     config: UiAppConfig,
     config_path: PathBuf,
     settings: AppSettings,
+    language: Arc<RwLock<String>>,
     library: Vec<UiWallpaperItem>,
     scanned_roots: Vec<String>,
     previews: PreviewRegistry,
@@ -407,6 +413,47 @@ pub struct UiApp {
     _com: ComApartmentGuard,
 }
 
+fn language_from_windows_lang_id(lang_id: u16) -> &'static str {
+    if lang_id & 0x03ff == 0x0004 {
+        "zh-CN"
+    } else {
+        "en"
+    }
+}
+
+fn detect_system_language() -> &'static str {
+    // SAFETY: `GetUserDefaultUILanguage` reads the current user's configured UI language.
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    language_from_windows_lang_id(lang_id)
+}
+
+fn preset_label(language: &str, preset: &str) -> &'static str {
+    match preset {
+        "low" => tr_or(language, "preset.low", "Low"),
+        "medium" => tr_or(language, "preset.medium", "Medium"),
+        "high" => tr_or(language, "preset.high", "High"),
+        "ultra" => tr_or(language, "preset.ultra", "Ultra"),
+        _ => tr_or(language, "preset.custom", "Custom"),
+    }
+}
+
+fn tray_labels_for_language(language: &str) -> TrayLabels {
+    let defaults = TrayLabels::default();
+    if language != "zh-CN" {
+        return defaults;
+    }
+    TrayLabels {
+        open_ui: tr_or(language, "tray.openUi", &defaults.open_ui).to_string(),
+        pause: tr_or(language, "tray.pause", &defaults.pause).to_string(),
+        resume: tr_or(language, "tray.resume", &defaults.resume).to_string(),
+        mute: tr_or(language, "tray.mute", &defaults.mute).to_string(),
+        unmute: tr_or(language, "tray.unmute", &defaults.unmute).to_string(),
+        next_wallpaper: tr_or(language, "tray.nextWallpaper", &defaults.next_wallpaper).to_string(),
+        reload: tr_or(language, "tray.reload", &defaults.reload).to_string(),
+        exit: tr_or(language, "tray.exit", &defaults.exit).to_string(),
+    }
+}
+
 impl UiApp {
     /// Initializes persistent settings, scans the wallpaper library, registers the system tray,
     /// and optionally opens the UI window and resumes the saved wallpaper.
@@ -418,11 +465,21 @@ impl UiApp {
             .clone()
             .unwrap_or_else(AppSettings::default_path);
         let mut settings = AppSettings::load_or_default(&config_path)?;
+        if settings.language == "auto" {
+            settings.language = detect_system_language().to_string();
+            let _ = settings.save(&config_path);
+        }
         // Sync displayed auto-start toggle with live HKCU Run registry state (read-only).
         settings.start_with_windows = crate::autostart::is_autostart_enabled();
         let previews = PreviewRegistry::default();
+        let language = Arc::new(RwLock::new(settings.language.clone()));
         let supervisor = WallpaperSupervisor::new();
-        let tray = SystemTrayIcon::new_with_ui_and_icon("frame-rust", Some(TRAY_LOGO_PNG)).ok();
+        let tray = SystemTrayIcon::new_with_ui_and_icon_and_labels(
+            "frame-rust",
+            Some(TRAY_LOGO_PNG),
+            tray_labels_for_language(&settings.language),
+        )
+        .ok();
         let ipc_inbox = Arc::new(Mutex::new(Vec::new()));
         let (workshop_tx, workshop_rx) = mpsc::channel();
         let (external_tx, external_rx) = mpsc::channel();
@@ -449,6 +506,7 @@ impl UiApp {
             config,
             config_path,
             settings,
+            language,
             library: Vec::new(),
             scanned_roots: Vec::new(),
             previews,
@@ -512,6 +570,20 @@ impl UiApp {
         }
 
         Ok(app)
+    }
+
+    fn tr_ui(&self, key: &str, fallback: &str) -> String {
+        tr_or(&self.settings.language, key, fallback).to_string()
+    }
+
+    fn tr_ui_fmt(&self, key: &str, fallback: &str, args: &[(&str, &str)]) -> String {
+        tr_fmt(&self.settings.language, key, fallback, args)
+    }
+
+    fn sync_tray_language(&mut self) {
+        if let Some(ref mut tray) = self.tray {
+            tray.set_labels(tray_labels_for_language(&self.settings.language));
+        }
     }
 
     /// Runs the main Win32 + tray + IPC event loop until the user chooses Exit from the tray
@@ -631,21 +703,33 @@ impl UiApp {
                                     self.sync_tray_tooltip();
                                     UiToast {
                                         kind: "ok".into(),
-                                        message: format!("Downloaded & applied {}", outcome.title),
+                                        message: self.tr_ui_fmt(
+                                            "toast.downloadedApplied",
+                                            "Downloaded & applied {title}",
+                                            &[("title", outcome.title.as_str())],
+                                        ),
                                     }
                                 }
                                 Err(err) => UiToast {
                                     kind: "error".into(),
-                                    message: format!(
-                                        "Downloaded {}, launch failed: {err}",
-                                        outcome.title
+                                    message: self.tr_ui_fmt(
+                                        "toast.downloadedLaunchFailed",
+                                        "Downloaded {title}, launch failed: {error}",
+                                        &[
+                                            ("title", outcome.title.as_str()),
+                                            ("error", err.as_str()),
+                                        ],
                                     ),
                                 },
                             }
                         } else {
                             UiToast {
                                 kind: "ok".into(),
-                                message: format!("Downloaded {} into Installed", outcome.title),
+                                message: self.tr_ui_fmt(
+                                    "toast.downloadedInstalled",
+                                    "Downloaded {title} into Installed",
+                                    &[("title", outcome.title.as_str())],
+                                ),
                             }
                         };
                         (true, toast)
@@ -674,11 +758,13 @@ impl UiApp {
                     tracing::warn!("update check failed: {err}");
                     None
                 } else if upd.update_available {
+                    let version = upd.latest_version.as_deref().unwrap_or("new").to_string();
                     Some(UiToast {
                         kind: "info".into(),
-                        message: format!(
-                            "Update {} is available",
-                            upd.latest_version.as_deref().unwrap_or("new")
+                        message: self.tr_ui_fmt(
+                            "toast.updateAvailable",
+                            "Update {version} is available",
+                            &[("version", version.as_str())],
                         ),
                     })
                 } else {
@@ -732,21 +818,25 @@ impl UiApp {
                 last_workshop_watch = Instant::now();
                 let newly_sub = self.watcher.poll_newly_subscribed();
                 if !newly_sub.is_empty() && self.session.is_some() {
+                    let id = newly_sub[0].clone();
                     self.push_state_to_ui(Some(UiToast {
                         kind: "info".into(),
-                        message: format!(
-                            "Steam subscription {} detected — if Steam paused the download, start it in Steam Downloads",
-                            newly_sub[0]
+                        message: self.tr_ui_fmt(
+                            "toast.steamSubscriptionDetected",
+                            "Steam subscription {id} detected — if Steam paused the download, start it in Steam Downloads",
+                            &[("id", id.as_str())],
                         ),
                     }));
                 }
                 let started_dl = self.watcher.poll_downloading();
                 if !started_dl.is_empty() && self.session.is_some() {
+                    let id = started_dl[0].clone();
                     self.push_state_to_ui(Some(UiToast {
                         kind: "info".into(),
-                        message: format!(
-                            "Steam is downloading Workshop item {} — it will appear in Installed automatically",
-                            started_dl[0]
+                        message: self.tr_ui_fmt(
+                            "toast.steamDownloading",
+                            "Steam is downloading Workshop item {id} — it will appear in Installed automatically",
+                            &[("id", id.as_str())],
                         ),
                     }));
                 }
@@ -760,11 +850,20 @@ impl UiApp {
                             .find(|w| w.id == *id)
                             .map(|w| w.title.as_str())
                             .unwrap_or(id.as_str());
-                        format!("Workshop wallpaper ready: {title}")
+                        self.tr_ui_fmt(
+                            "toast.workshopReadyTitle",
+                            "Workshop wallpaper ready: {title}",
+                            &[("title", title)],
+                        )
                     } else if !added_ids.is_empty() {
-                        format!("{} new Workshop wallpapers ready", added_ids.len())
+                        let count = added_ids.len().to_string();
+                        self.tr_ui_fmt(
+                            "toast.workshopReadyCount",
+                            "{count} new Workshop wallpapers ready",
+                            &[("count", count.as_str())],
+                        )
                     } else {
-                        "Steam Workshop library updated".to_string()
+                        self.tr_ui("toast.workshopUpdated", "Steam Workshop library updated")
                     };
                     self.push_state_to_ui(Some(UiToast {
                         kind: "ok".into(),
@@ -815,7 +914,11 @@ impl UiApp {
                 } else {
                     let err_toast = status.last_error.map(|msg| UiToast {
                         kind: "error".into(),
-                        message: format!("Wallpaper failed: {msg}"),
+                        message: self.tr_ui_fmt(
+                            "toast.wallpaperFailed",
+                            "Wallpaper failed: {error}",
+                            &[("error", msg.as_str())],
+                        ),
                     });
                     self.push_state_to_ui(err_toast);
                 }
@@ -953,6 +1056,7 @@ impl UiApp {
         }
         let session = UiSession::open(
             self.previews.clone(),
+            Arc::clone(&self.language),
             Arc::clone(&self.ipc_inbox),
             self.config.devtools,
         )?;
@@ -989,18 +1093,34 @@ impl UiApp {
     fn sync_tray_tooltip(&mut self) {
         let paused = self.supervisor.is_paused();
         let muted = self.settings.muted;
+        let language = self.settings.language.clone();
         let tip = match self.supervisor.active_path() {
             Some(p) => {
-                let title = self
-                    .find_title_for_path(p)
-                    .unwrap_or_else(|| "Active Wallpaper".to_string());
+                let title = self.find_title_for_path(p).unwrap_or_else(|| {
+                    tr_or(&language, "status.activeWallpaper", "Active Wallpaper").to_string()
+                });
                 if paused {
-                    format!("frame-rust — {title} (Paused)")
+                    tr_fmt(
+                        &language,
+                        "tray.tooltipPaused",
+                        "frame-rust — {title} (Paused)",
+                        &[("title", title.as_str())],
+                    )
                 } else {
-                    format!("frame-rust — {title}")
+                    tr_fmt(
+                        &language,
+                        "tray.tooltip",
+                        "frame-rust — {title}",
+                        &[("title", title.as_str())],
+                    )
                 }
             }
-            None => "frame-rust — Live Wallpaper Engine".to_string(),
+            None => tr_or(
+                &language,
+                "tray.tooltipDefault",
+                "frame-rust — Live Wallpaper Engine",
+            )
+            .to_string(),
         };
         if let Some(ref mut tray) = self.tray {
             tray.update_status(paused, muted, &tip);
@@ -1048,9 +1168,9 @@ impl UiApp {
                     Ok(()) => Some(UiToast {
                         kind: "info".into(),
                         message: if next {
-                            "Wallpaper paused (0% GPU)".into()
+                            self.tr_ui("toast.wallpaperPaused", "Wallpaper paused (0% GPU)")
                         } else {
-                            "Wallpaper resumed".into()
+                            self.tr_ui("toast.wallpaperResumed", "Wallpaper resumed")
                         },
                     }),
                     Err(e) => Some(UiToast {
@@ -1068,9 +1188,9 @@ impl UiApp {
                 self.push_state_to_ui(Some(UiToast {
                     kind: "info".into(),
                     message: if self.settings.muted {
-                        "Audio muted".into()
+                        self.tr_ui("toast.audioMuted", "Audio muted")
                     } else {
-                        "Audio unmuted".into()
+                        self.tr_ui("toast.audioUnmuted", "Audio unmuted")
                     },
                 }));
             }
@@ -1080,7 +1200,7 @@ impl UiApp {
                 let toast = match res {
                     Ok(()) => Some(UiToast {
                         kind: "ok".into(),
-                        message: "Wallpaper reloaded".into(),
+                        message: self.tr_ui("toast.wallpaperReloaded", "Wallpaper reloaded"),
                     }),
                     Err(e) => Some(UiToast {
                         kind: "error".into(),
@@ -1100,11 +1220,26 @@ impl UiApp {
             UiRequest::Bootstrap => {
                 self.push_state_to_ui(None);
             }
+            UiRequest::SetLanguage { language } => {
+                self.settings.language =
+                    if language == "zh-CN" { "zh-CN" } else { "en" }.to_string();
+                if let Ok(mut guard) = self.language.write() {
+                    *guard = self.settings.language.clone();
+                }
+                self.sync_tray_language();
+                let _ = self.settings.save(&self.config_path);
+                self.push_state_to_ui(None);
+            }
             UiRequest::RefreshLibrary => {
                 self.rescan_library();
+                let count = self.library.len().to_string();
                 self.push_state_to_ui(Some(UiToast {
                     kind: "ok".into(),
-                    message: format!("Library refreshed ({} wallpapers)", self.library.len()),
+                    message: self.tr_ui_fmt(
+                        "toast.libraryRefreshed",
+                        "Library refreshed ({count} wallpapers)",
+                        &[("count", count.as_str())],
+                    ),
                 }));
             }
             UiRequest::ApplyWallpaper {
@@ -1138,7 +1273,14 @@ impl UiApp {
                 let toast = match res {
                     Ok(()) => Some(UiToast {
                         kind: "ok".into(),
-                        message: format!("Applied {}", title.as_deref().unwrap_or("wallpaper")),
+                        message: match title.as_deref() {
+                            Some(title) => self.tr_ui_fmt(
+                                "toast.applied",
+                                "Applied {title}",
+                                &[("title", title)],
+                            ),
+                            None => self.tr_ui("toast.appliedWallpaper", "Applied wallpaper"),
+                        },
                     }),
                     Err(e) => Some(UiToast {
                         kind: "error".into(),
@@ -1152,7 +1294,7 @@ impl UiApp {
                 self.sync_tray_tooltip();
                 self.push_state_to_ui(Some(UiToast {
                     kind: "info".into(),
-                    message: "Wallpaper stopped".into(),
+                    message: self.tr_ui("toast.wallpaperStopped", "Wallpaper stopped"),
                 }));
             }
             UiRequest::TogglePause => self.handle_tray(TrayCommand::TogglePause),
@@ -1192,7 +1334,7 @@ impl UiApp {
                 } else {
                     Some(UiToast {
                         kind: "ok".into(),
-                        message: "Wallpaper properties saved".into(),
+                        message: self.tr_ui("toast.propertiesSaved", "Wallpaper properties saved"),
                     })
                 };
                 self.push_state_to_ui(toast);
@@ -1212,7 +1354,7 @@ impl UiApp {
                 }
                 self.push_state_to_ui(Some(UiToast {
                     kind: "info".into(),
-                    message: "Properties reset to defaults".into(),
+                    message: self.tr_ui("toast.propertiesReset", "Properties reset to defaults"),
                 }));
             }
             UiRequest::SaveWallpaperAudio {
@@ -1249,11 +1391,16 @@ impl UiApp {
                     })
                 } else {
                     let msg = if muted {
-                        "Wallpaper audio muted".to_string()
+                        self.tr_ui("toast.wallpaperAudioMuted", "Wallpaper audio muted")
                     } else if let Some(v) = volume {
-                        format!("Wallpaper audio set to {v}%")
+                        let volume = v.to_string();
+                        self.tr_ui_fmt(
+                            "toast.wallpaperAudioVolume",
+                            "Wallpaper audio set to {volume}%",
+                            &[("volume", volume.as_str())],
+                        )
                     } else {
-                        "Wallpaper audio enabled".to_string()
+                        self.tr_ui("toast.wallpaperAudioEnabled", "Wallpaper audio enabled")
                     };
                     Some(UiToast {
                         kind: "ok".into(),
@@ -1291,7 +1438,8 @@ impl UiApp {
                     }),
                     (Ok(()), None) => Some(UiToast {
                         kind: "ok".into(),
-                        message: "Display alignment & speed saved".into(),
+                        message: self
+                            .tr_ui("toast.displaySaved", "Display alignment & speed saved"),
                     }),
                 };
                 self.push_state_to_ui(toast);
@@ -1316,9 +1464,9 @@ impl UiApp {
                 let save_res = self.settings.save(&self.config_path);
                 self.sync_tray_tooltip();
                 let mode_label = match self.settings.display_mode.as_str() {
-                    "span" => "Stretch / Span across all displays",
-                    "clone" => "Clone across all displays",
-                    _ => "Independent per display",
+                    "span" => self.tr_ui("displayMode.span", "Stretch / Span across all displays"),
+                    "clone" => self.tr_ui("displayMode.clone", "Clone across all displays"),
+                    _ => self.tr_ui("displayMode.perMonitor", "Independent per display"),
                 };
                 let toast = match (save_res, reload_err) {
                     (Err(e), _) | (_, Some(e)) => Some(UiToast {
@@ -1327,7 +1475,11 @@ impl UiApp {
                     }),
                     (Ok(()), None) => Some(UiToast {
                         kind: "ok".into(),
-                        message: format!("Display mode: {mode_label}"),
+                        message: self.tr_ui_fmt(
+                            "toast.displayMode",
+                            "Display mode: {mode}",
+                            &[("mode", mode_label.as_str())],
+                        ),
                     }),
                 };
                 self.push_state_to_ui(toast);
@@ -1371,7 +1523,7 @@ impl UiApp {
                 let save_res = self.settings.save(&self.config_path);
                 self.sync_tray_tooltip();
                 let label = if new_default == "default" {
-                    "All Displays".to_string()
+                    self.tr_ui("displays.allDisplays", "All Displays")
                 } else {
                     new_default
                 };
@@ -1382,7 +1534,11 @@ impl UiApp {
                     }),
                     (Ok(()), None) => Some(UiToast {
                         kind: "ok".into(),
-                        message: format!("Default display: {label}"),
+                        message: self.tr_ui_fmt(
+                            "toast.defaultDisplay",
+                            "Default display: {label}",
+                            &[("label", label.as_str())],
+                        ),
                     }),
                 };
                 self.push_state_to_ui(toast);
@@ -1397,18 +1553,27 @@ impl UiApp {
                         kind: "error".into(),
                         message: e,
                     }),
-                    (Ok(()), Ok(())) => Some(UiToast {
-                        kind: "ok".into(),
-                        message: format!(
-                            "Application rules saved ({} rule{})",
-                            self.settings.app_rules.len(),
-                            if self.settings.app_rules.len() == 1 {
-                                ""
-                            } else {
-                                "s"
-                            }
-                        ),
-                    }),
+                    (Ok(()), Ok(())) => {
+                        let count = self.settings.app_rules.len();
+                        let count_text = count.to_string();
+                        let message = if count == 1 {
+                            self.tr_ui_fmt(
+                                "toast.appRulesSavedOne",
+                                "Application rules saved ({count} rule)",
+                                &[("count", count_text.as_str())],
+                            )
+                        } else {
+                            self.tr_ui_fmt(
+                                "toast.appRulesSavedMany",
+                                "Application rules saved ({count} rules)",
+                                &[("count", count_text.as_str())],
+                            )
+                        };
+                        Some(UiToast {
+                            kind: "ok".into(),
+                            message,
+                        })
+                    }
                 };
                 self.push_state_to_ui(toast);
             }
@@ -1423,7 +1588,7 @@ impl UiApp {
                 let toast = match save_res {
                     Ok(()) => Some(UiToast {
                         kind: "ok".into(),
-                        message: "Playlists updated".into(),
+                        message: self.tr_ui("toast.playlistsUpdated", "Playlists updated"),
                     }),
                     Err(e) => Some(UiToast {
                         kind: "error".into(),
@@ -1440,9 +1605,10 @@ impl UiApp {
                 if !is_managed_deletable_path(&wp_path) {
                     self.push_state_to_ui(Some(UiToast {
                         kind: "error".into(),
-                        message:
-                            "Only downloaded or Free Catalog wallpapers can be deleted from disk"
-                                .into(),
+                        message: self.tr_ui(
+                            "toast.deleteNotAllowed",
+                            "Only downloaded or Free Catalog wallpapers can be deleted from disk",
+                        ),
                     }));
                 } else {
                     let norm = normalize_wallpaper_key(&wp_path);
@@ -1469,13 +1635,18 @@ impl UiApp {
                             self.rescan_library();
                             self.push_state_to_ui(Some(UiToast {
                                 kind: "ok".into(),
-                                message: "Deleted wallpaper from disk".into(),
+                                message: self
+                                    .tr_ui("toast.deletedFromDisk", "Deleted wallpaper from disk"),
                             }));
                         }
                         Err(e) => {
                             self.push_state_to_ui(Some(UiToast {
                                 kind: "error".into(),
-                                message: format!("Delete failed: {e}"),
+                                message: self.tr_ui_fmt(
+                                    "toast.deleteFailed",
+                                    "Delete failed: {error}",
+                                    &[("error", e.to_string().as_str())],
+                                ),
                             }));
                         }
                     }
@@ -1557,9 +1728,18 @@ impl UiApp {
                     let _ = self.settings.save(&self.config_path);
                     self.rescan_library();
                     let msg = if added == 1 {
-                        format!("Imported {last_name}")
+                        self.tr_ui_fmt(
+                            "toast.imported",
+                            "Imported {name}",
+                            &[("name", last_name.as_str())],
+                        )
                     } else {
-                        format!("Imported {added} wallpapers")
+                        let count = added.to_string();
+                        self.tr_ui_fmt(
+                            "toast.importedCount",
+                            "Imported {count} wallpapers",
+                            &[("count", count.as_str())],
+                        )
                     };
                     self.push_state_to_ui(Some(UiToast {
                         kind: "ok".into(),
@@ -1568,7 +1748,10 @@ impl UiApp {
                 } else {
                     self.push_state_to_ui(Some(UiToast {
                         kind: "info".into(),
-                        message: "No new supported wallpaper files found in drop".into(),
+                        message: self.tr_ui(
+                            "toast.dropNoNew",
+                            "No new supported wallpaper files found in drop",
+                        ),
                     }));
                 }
             }
@@ -1598,6 +1781,7 @@ impl UiApp {
                 playlist_interval_minutes,
                 playlist_favorites_only,
                 playlist_shuffle,
+                language,
                 we_assets_override,
                 extra_library_dirs,
             } => {
@@ -1694,6 +1878,9 @@ impl UiApp {
                 if let Some(shuf) = playlist_shuffle {
                     self.settings.playlist_shuffle = shuf;
                 }
+                if let Some(lang) = language {
+                    self.settings.language = lang;
+                }
                 self.settings.we_assets_override = we_assets_override
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
@@ -1705,7 +1892,11 @@ impl UiApp {
                     .map(PathBuf::from)
                     .collect();
                 self.settings.sanitize();
+                if let Ok(mut guard) = self.language.write() {
+                    *guard = self.settings.language.clone();
+                }
                 self.sync_global_hotkeys();
+                self.sync_tray_language();
 
                 let save_res = self.settings.save(&self.config_path);
                 if old_extra != self.settings.extra_library_dirs
@@ -1732,7 +1923,7 @@ impl UiApp {
                     }),
                     (None, Ok(()), Ok(())) => Some(UiToast {
                         kind: "ok".into(),
-                        message: "Settings saved and applied".into(),
+                        message: self.tr_ui("toast.settingsSaved", "Settings saved and applied"),
                     }),
                 };
                 self.push_state_to_ui(toast);
@@ -1812,13 +2003,19 @@ impl UiApp {
                         kind: "error".into(),
                         message: e,
                     }),
-                    (None, Ok(())) => Some(UiToast {
-                        kind: "ok".into(),
-                        message: format!(
-                            "Setup complete — {} quality @ {} FPS",
-                            self.settings.quality_preset, self.settings.target_fps
-                        ),
-                    }),
+                    (None, Ok(())) => {
+                        let preset =
+                            preset_label(&self.settings.language, &self.settings.quality_preset);
+                        let fps = self.settings.target_fps.to_string();
+                        Some(UiToast {
+                            kind: "ok".into(),
+                            message: self.tr_ui_fmt(
+                                "toast.setupComplete",
+                                "Setup complete — {preset} quality @ {fps} FPS",
+                                &[("preset", preset), ("fps", fps.as_str())],
+                            ),
+                        })
+                    }
                 };
                 self.push_state_to_ui(toast);
             }
@@ -1867,18 +2064,27 @@ impl UiApp {
                 self.push_state_to_ui(Some(UiToast {
                     kind: "info".into(),
                     message: if now_fav {
-                        "Added to Favorites".into()
+                        self.tr_ui("toast.addedFavorite", "Added to Favorites")
                     } else {
-                        "Removed from Favorites".into()
+                        self.tr_ui("toast.removedFavorite", "Removed from Favorites")
                     },
                 }));
             }
             UiRequest::BrowseFolder { target } => {
                 let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
+                let language = self.settings.language.clone();
                 let title = if target == "weAssets" {
-                    "Select Wallpaper Engine assets folder"
+                    tr_or(
+                        &language,
+                        "dialog.selectWeAssets",
+                        "Select Wallpaper Engine assets folder",
+                    )
                 } else {
-                    "Select Wallpaper Library folder"
+                    tr_or(
+                        &language,
+                        "dialog.selectLibraryFolder",
+                        "Select Wallpaper Library folder",
+                    )
                 };
                 if let Some(chosen) = pick_folder_dialog(owner, title) {
                     if target == "weAssets" {
@@ -1888,25 +2094,36 @@ impl UiApp {
                     }
                     let _ = self.settings.save(&self.config_path);
                     self.rescan_library();
+                    let selected = chosen.display().to_string();
                     self.push_state_to_ui(Some(UiToast {
                         kind: "ok".into(),
-                        message: format!("Selected {}", chosen.display()),
+                        message: self.tr_ui_fmt(
+                            "toast.selectedPath",
+                            "Selected {path}",
+                            &[("path", selected.as_str())],
+                        ),
                     }));
                 }
             }
             UiRequest::ImportWallpaperFile => {
                 let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
-                if let Some(chosen) = pick_wallpaper_file_dialog(owner) {
+                let language = self.settings.language.clone();
+                if let Some(chosen) = pick_wallpaper_file_dialog(owner, &language) {
                     if crate::archive::is_supported_archive(&chosen) {
                         match crate::archive::extract_wallpaper_archive(&chosen) {
                             Ok(extracted) => {
                                 self.rescan_library();
+                                let message = self.tr_ui_fmt(
+                                    "toast.extractedArchive",
+                                    "Extracted {title} ({kind}) into library",
+                                    &[
+                                        ("title", extracted.title.as_str()),
+                                        ("kind", extracted.kind_label),
+                                    ],
+                                );
                                 self.push_state_to_ui(Some(UiToast {
                                     kind: "ok".into(),
-                                    message: format!(
-                                        "Extracted {} ({}) into library",
-                                        extracted.title, extracted.kind_label
-                                    ),
+                                    message,
                                 }));
                             }
                             Err(err) => {
@@ -1948,13 +2165,19 @@ impl UiApp {
                     self.rescan_library();
                     self.push_state_to_ui(Some(UiToast {
                         kind: "ok".into(),
-                        message: format!("Imported {name}"),
+                        message: self.tr_ui_fmt(
+                            "toast.imported",
+                            "Imported {name}",
+                            &[("name", name.as_str())],
+                        ),
                     }));
                 }
             }
             UiRequest::ImportWallpaperFolder => {
                 let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
-                if let Some(chosen) = pick_folder_dialog(owner, "Import Wallpaper Folder") {
+                let language = self.settings.language.clone();
+                let title = tr_or(&language, "dialog.importFolder", "Import Wallpaper Folder");
+                if let Some(chosen) = pick_folder_dialog(owner, title) {
                     let name = chosen
                         .file_name()
                         .and_then(|n| n.to_str())
@@ -1965,7 +2188,11 @@ impl UiApp {
                     self.rescan_library();
                     self.push_state_to_ui(Some(UiToast {
                         kind: "ok".into(),
-                        message: format!("Imported folder {name}"),
+                        message: self.tr_ui_fmt(
+                            "toast.importedFolder",
+                            "Imported folder {name}",
+                            &[("name", name.as_str())],
+                        ),
                     }));
                 }
             }
@@ -1976,7 +2203,10 @@ impl UiApp {
                     self.rescan_library();
                     self.push_state_to_ui(Some(UiToast {
                         kind: "info".into(),
-                        message: "Removed imported wallpaper from library".into(),
+                        message: self.tr_ui(
+                            "toast.removedImported",
+                            "Removed imported wallpaper from library",
+                        ),
                     }));
                 }
             }
@@ -1993,9 +2223,10 @@ impl UiApp {
                 Ok(()) => {
                     self.push_state_to_ui(Some(UiToast {
                         kind: "info".into(),
-                        message:
-                            "Opened in Steam client — subscribe to auto-import when download finishes"
-                                .into(),
+                        message: self.tr_ui(
+                            "toast.openedSteamClient",
+                            "Opened in Steam client — subscribe to auto-import when download finishes",
+                        ),
                     }));
                 }
                 Err(err) => {
@@ -2009,7 +2240,10 @@ impl UiApp {
                 Ok(()) => {
                     self.push_state_to_ui(Some(UiToast {
                         kind: "info".into(),
-                        message: "Opened Steam Workshop page in browser".into(),
+                        message: self.tr_ui(
+                            "toast.openedWorkshopBrowser",
+                            "Opened Steam Workshop page in browser",
+                        ),
                     }));
                 }
                 Err(err) => {
@@ -2033,18 +2267,30 @@ impl UiApp {
                                 self.sync_tray_tooltip();
                                 UiToast {
                                     kind: "ok".into(),
-                                    message: format!("Installed & applied {title}"),
+                                    message: self.tr_ui_fmt(
+                                        "toast.installedApplied",
+                                        "Installed & applied {title}",
+                                        &[("title", title.as_str())],
+                                    ),
                                 }
                             }
                             Err(err) => UiToast {
                                 kind: "error".into(),
-                                message: format!("Installed {title}, launch failed: {err}"),
+                                message: self.tr_ui_fmt(
+                                    "toast.installedLaunchFailed",
+                                    "Installed {title}, launch failed: {error}",
+                                    &[("title", title.as_str()), ("error", err.as_str())],
+                                ),
                             },
                         }
                     } else {
                         UiToast {
                             kind: "ok".into(),
-                            message: format!("Installed {title} into library"),
+                            message: self.tr_ui_fmt(
+                                "toast.installed",
+                                "Installed {title} into library",
+                                &[("title", title.as_str())],
+                            ),
                         }
                     };
                     self.push_state_to_ui(Some(toast));
@@ -2060,7 +2306,10 @@ impl UiApp {
                 let tx = self.update_tx.clone();
                 self.push_state_to_ui(Some(UiToast {
                     kind: "info".into(),
-                    message: "Checking GitHub Releases for updates…".into(),
+                    message: self.tr_ui(
+                        "toast.checkingUpdates",
+                        "Checking GitHub Releases for updates…",
+                    ),
                 }));
                 std::thread::spawn(move || {
                     let res = check_for_updates();
@@ -2114,7 +2363,11 @@ impl UiApp {
                 } else {
                     self.push_state_to_ui(Some(UiToast {
                         kind: "error".into(),
-                        message: format!("Folder not found: {path}"),
+                        message: self.tr_ui_fmt(
+                            "toast.folderNotFound",
+                            "Folder not found: {path}",
+                            &[("path", path.as_str())],
+                        ),
                     }));
                 }
             }
@@ -2228,7 +2481,11 @@ impl UiApp {
             self.sync_tray_tooltip();
             self.push_state_to_ui(Some(UiToast {
                 kind: "info".into(),
-                message: format!("Switched to {}", switched.join(", ")),
+                message: self.tr_ui_fmt(
+                    "toast.switchedTo",
+                    "Switched to {title}",
+                    &[("title", &switched.join(", "))],
+                ),
             }));
         }
     }
@@ -2272,6 +2529,14 @@ fn pick_next(keys: &[&str], start: usize, current: &str, used: &[usize]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_ui_language_detection_uses_chinese_and_falls_back_to_english() {
+        assert_eq!(language_from_windows_lang_id(0x0804), "zh-CN"); // Chinese (PRC)
+        assert_eq!(language_from_windows_lang_id(0x0404), "zh-CN"); // Chinese (Taiwan)
+        assert_eq!(language_from_windows_lang_id(0x0409), "en"); // English (US)
+        assert_eq!(language_from_windows_lang_id(0x0411), "en"); // Japanese
+    }
 
     #[test]
     fn ui_browser_args_stay_under_webview2_length_limit() {

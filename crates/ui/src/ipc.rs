@@ -25,6 +25,11 @@ use crate::workshop::WorkshopQuery;
 pub enum UiRequest {
     /// Initial hydration request once the DOM has mounted.
     Bootstrap,
+    /// Persist and apply the selected UI language immediately.
+    SetLanguage {
+        /// Language code (`"en"` or `"zh-CN"`).
+        language: String,
+    },
     /// Re-scan Steam Workshop, WE default presets, and custom directories.
     RefreshLibrary,
     /// Apply and optionally persist a wallpaper selection.
@@ -184,6 +189,9 @@ pub enum UiRequest {
         playlist_favorites_only: Option<bool>,
         /// Shuffle playlist rotation order.
         playlist_shuffle: Option<bool>,
+        /// UI language code (`"en"` or `"zh-CN"`).
+        #[serde(default)]
+        language: Option<String>,
         /// Optional manual WE `assets/` path override.
         we_assets_override: Option<String>,
         /// Extra custom library directories.
@@ -476,6 +484,8 @@ pub struct UiComboOption {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSettingsDto {
+    /// UI language code (`"en"` or `"zh-CN"`).
+    pub language: String,
     /// Quality preset identifier (`"low"`, `"medium"`, `"high"`, `"ultra"`, or `"custom"`).
     pub quality_preset: String,
     /// Target FPS (`1..=240`).
@@ -545,6 +555,7 @@ pub struct UiSettingsDto {
 impl From<&AppSettings> for UiSettingsDto {
     fn from(s: &AppSettings) -> Self {
         Self {
+            language: s.language.clone(),
             quality_preset: s.quality_preset.clone(),
             target_fps: s.target_fps,
             render_scale_percent: s.render_scale_percent,
@@ -1068,9 +1079,15 @@ pub fn build_monitor_items(monitors: &[MonitorInfo], settings: &AppSettings) -> 
                 .assignment_for_monitor(&m.device_name)
                 .map(|a| a.wallpaper_path.to_string_lossy().into_owned());
             let dpi_percent = ((m.dpi_x as f32 / 96.0) * 100.0).round().max(50.0) as u32;
+            let number = (idx + 1).to_string();
             UiMonitorItem {
                 device_name: m.device_name.clone(),
-                label: format!("Display {}", idx + 1),
+                label: crate::i18n::tr_fmt(
+                    &settings.language,
+                    "monitor.displayName",
+                    "Display {number}",
+                    &[("number", number.as_str())],
+                ),
                 is_primary: m.is_primary,
                 x: m.bounds.left,
                 y: m.bounds.top,
@@ -1194,6 +1211,10 @@ mod tests {
             serde_json::from_str(r#"{"cmd":"setDefaultMonitor","monitor_key":"\\\\.\\DISPLAY1"}"#)
                 .unwrap();
         assert!(matches!(req_mon, UiRequest::SetDefaultMonitor { .. }));
+
+        let lang: UiRequest =
+            serde_json::from_str(r#"{"cmd":"setLanguage","language":"zh-CN"}"#).unwrap();
+        assert!(matches!(lang, UiRequest::SetLanguage { language } if language == "zh-CN"));
 
         let req2: UiRequest = serde_json::from_str(r#"{"cmd":"togglePause"}"#).unwrap();
         assert!(matches!(req2, UiRequest::TogglePause));

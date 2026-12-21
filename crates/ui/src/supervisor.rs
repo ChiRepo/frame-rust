@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use frame_scene::AppSettings;
 use serde::Serialize;
+
+use crate::i18n::{tr_fmt, tr_or};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -198,7 +200,7 @@ impl WallpaperSupervisor {
             wallpaper_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("Wallpaper")
+                .unwrap_or_else(|| tr_or(&settings.language, "common.wallpaper", "Wallpaper"))
                 .to_string()
         });
 
@@ -503,7 +505,13 @@ impl WallpaperSupervisor {
             .get("default")
             .or_else(|| self.workers.values().next());
         let active_title = if self.workers.len() > 1 {
-            Some(format!("{} displays active", self.workers.len()))
+            let count = self.workers.len().to_string();
+            Some(tr_fmt(
+                &settings.language,
+                "status.displaysActive",
+                "{count} displays active",
+                &[("count", count.as_str())],
+            ))
         } else {
             first.map(|s| s.title.clone())
         };
