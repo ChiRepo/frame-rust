@@ -794,6 +794,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         .first()
         .filter(|a| !a.starts_with("--"))
         .ok_or_else(|| "missing <video-or-project-dir> argument for `run-video`".to_string())?;
+    #[cfg(windows)]
     let input_path = Path::new(input);
     #[cfg(windows)]
     if frame_scene::is_stream_wallpaper_dir(input_path)
