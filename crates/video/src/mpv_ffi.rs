@@ -247,8 +247,13 @@ pub fn candidate_mpv_dll_paths(explicit_override: Option<&Path>) -> Vec<PathBuf>
         paths.push(dir.join("bin").join("libmpv-2.dll"));
         paths.push(dir.join("bin").join("mpv-2.dll"));
     }
-    paths.push(PathBuf::from("third_party/mpv/libmpv-2.dll"));
-    paths.push(PathBuf::from("third_party/mpv/mpv-2.dll"));
+    // CWD-relative candidates stay Windows-only: on Linux `dlopen` resolves a path with a `/`
+    // against the working directory, which would let a planted file be loaded.
+    #[cfg(windows)]
+    {
+        paths.push(PathBuf::from("third_party/mpv/libmpv-2.dll"));
+        paths.push(PathBuf::from("third_party/mpv/mpv-2.dll"));
+    }
     paths.push(PathBuf::from("libmpv-2.dll"));
     paths.push(PathBuf::from("mpv-2.dll"));
     #[cfg(target_os = "linux")]
@@ -655,10 +660,13 @@ mod tests {
         let custom = Path::new("C:/custom/libmpv-2.dll");
         let list = candidate_mpv_dll_paths(Some(custom));
         assert_eq!(list[0], custom);
+        #[cfg(windows)]
         assert!(
             list.iter()
                 .any(|p| p == Path::new("third_party/mpv/libmpv-2.dll"))
         );
+        #[cfg(not(windows))]
+        assert!(!list.iter().any(|p| p.starts_with("third_party")));
         assert!(list.iter().any(|p| p == Path::new("mpv-2.dll")));
     }
 
