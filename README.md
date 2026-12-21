@@ -99,6 +99,7 @@ cargo build --release -p frame-ui -p frame-tools
 | **Web (HTML/JS)** | Sandboxed WebView2 host with Wallpaper Engine JS API compatibility (properties, audio spectrum, media metadata) and FPS capping. |
 | **Live2D** | Native Rust Cubism 3/4/5 (`.model3.json`, or drag-and-drop `.zip`/`.7z`) with clipping masks, physics, breathing, eye blink, idle animations, cursor tracking, and click hit-areas. |
 | **Application (`.exe`)** | Embeds Windows apps behind desktop icons and terminates them cleanly on exit via a Win32 Job Object. |
+| **YouTube (external `yt-dlp`)** | Zero-disk **Direct Stream** (long videos & livestreams via `libmpv-2.dll`, auto-refresh & retry backoff) or local **Download & Save** (`720p`–`4K`, silent by default or optional audio). `yt-dlp` is not bundled. |
 
 **Desktop App Highlights:**
 - Native Windows 11 look (Mica titlebar, system accent color, mixed-DPI support, dark tray menu).
