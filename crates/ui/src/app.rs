@@ -2146,82 +2146,134 @@ impl UiApp {
         }
     }
 
+    /// Moves every rotating display on to its next wallpaper (see [`rotation_targets`]).
     fn advance_playlist(&mut self) {
-        let pool: Vec<&UiWallpaperItem> = if let Some(ref active_id) =
-            self.settings.active_playlist_id
-            && let Some(pl) = self.settings.playlists.iter().find(|p| &p.id == active_id)
-        {
-            let set: BTreeSet<&str> = pl.items.iter().map(String::as_str).collect();
+        let pool: Vec<(String, PathBuf, String)> = {
+            let playlist = self
+                .settings
+                .active_playlist_id
+                .as_ref()
+                .and_then(|id| self.settings.playlists.iter().find(|p| &p.id == id))
+                .map(|p| p.items.iter().map(String::as_str).collect::<BTreeSet<_>>());
             self.library
                 .iter()
-                .filter(|w| set.contains(w.norm_key.as_str()))
-                .collect()
-        } else {
-            self.library
-                .iter()
-                .filter(|w| !self.settings.playlist_favorites_only || w.is_favorite)
+                .filter(|w| match &playlist {
+                    Some(keys) => keys.contains(w.norm_key.as_str()),
+                    None => !self.settings.playlist_favorites_only || w.is_favorite,
+                })
+                .map(|w| (w.norm_key.clone(), PathBuf::from(&w.path), w.title.clone()))
                 .collect()
         };
         if pool.is_empty() {
             return;
         }
-        let current_norm = self
-            .supervisor
-            .active_path()
-            .map(normalize_wallpaper_key)
-            .unwrap_or_default();
-        let next_idx = if pool.len() == 1 {
-            0
-        } else if self.settings.playlist_shuffle {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |d| d.subsec_nanos() as usize);
-            let mut idx = nanos % pool.len();
-            if pool[idx].norm_key == current_norm {
-                idx = (idx + 1) % pool.len();
+        let keys: Vec<&str> = pool.iter().map(|(key, _, _)| key.as_str()).collect();
+        let connected = enumerate_monitors()
+            .ok()
+            .map(|ms| ms.into_iter().map(|m| m.device_name).collect());
+
+        let mut picks: Vec<(String, usize)> = Vec::new();
+        for target in rotation_targets(&self.settings, connected.as_ref()) {
+            let current = self
+                .settings
+                .monitors
+                .get(&target)
+                .map(|a| a.wallpaper_path.as_path())
+                .or_else(|| self.supervisor.active_path())
+                .map(normalize_wallpaper_key)
+                .unwrap_or_default();
+            let start = if self.settings.playlist_shuffle {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.subsec_nanos() as usize)
+            } else {
+                self.playlist_cursor + 1
+            };
+            let used: Vec<usize> = picks.iter().map(|(_, idx)| *idx).collect();
+            let Some(idx) = pick_next(&keys, start, &current, &used) else {
+                continue;
+            };
+            if !self.settings.playlist_shuffle {
+                self.playlist_cursor = idx;
             }
-            idx
-        } else {
-            self.playlist_cursor = (self.playlist_cursor + 1) % pool.len();
-            if pool[self.playlist_cursor].norm_key == current_norm {
-                self.playlist_cursor = (self.playlist_cursor + 1) % pool.len();
-            }
-            self.playlist_cursor
-        };
-        let next = pool[next_idx];
-        let next_path = PathBuf::from(&next.path);
-        let next_title = next.title.clone();
-        let target_mon = self.settings.resolved_default_monitor().to_string();
-        if target_mon == "default" {
-            self.settings.monitors.clear();
-        } else {
-            self.settings.monitors.remove("default");
+            picks.push((target, idx));
         }
-        self.settings
-            .set_monitor_wallpaper(target_mon.clone(), next_path.clone());
+        if picks.is_empty() {
+            return;
+        }
+
+        for (target, idx) in &picks {
+            if target == "default" {
+                self.settings.monitors.clear();
+            } else {
+                self.settings.monitors.remove("default");
+            }
+            self.settings
+                .set_monitor_wallpaper(target.clone(), pool[*idx].1.clone());
+        }
         let _ = self.settings.save(&self.config_path);
-        if self
-            .supervisor
-            .apply_on_monitor(
-                &target_mon,
-                next_path,
-                Some(next_title.clone()),
+
+        let mut switched: Vec<&str> = Vec::new();
+        for (target, idx) in &picks {
+            let (_, path, title) = &pool[*idx];
+            match self.supervisor.apply_on_monitor(
+                target,
+                path.clone(),
+                Some(title.clone()),
                 &self.settings,
-            )
-            .is_ok()
-        {
+            ) {
+                Ok(()) => switched.push(title),
+                Err(err) => tracing::warn!("rotation on {target} failed: {err}"),
+            }
+        }
+        if !switched.is_empty() {
             self.sync_tray_tooltip();
             self.push_state_to_ui(Some(UiToast {
                 kind: "info".into(),
-                message: format!("Switched to {next_title}"),
+                message: format!("Switched to {}", switched.join(", ")),
             }));
         }
     }
 }
 
+/// Monitor keys a playlist rotation advances, each with its own wallpaper.
+///
+/// With independent per-display assignments this is every assigned display, so rotating never
+/// links displays the user set up separately. `connected` limits it to attached displays (`None`
+/// when they could not be enumerated); detached ones keep their saved assignment.
+fn rotation_targets(settings: &AppSettings, connected: Option<&BTreeSet<String>>) -> Vec<String> {
+    let default_mon = settings.resolved_default_monitor();
+    if default_mon != "default" || settings.display_mode != "per_monitor" {
+        return vec![default_mon.to_string()];
+    }
+    let assigned: Vec<&String> = settings
+        .monitors
+        .keys()
+        .filter(|k| *k != "default")
+        .collect();
+    if assigned.is_empty() {
+        return vec!["default".to_string()];
+    }
+    assigned
+        .into_iter()
+        .filter(|k| connected.is_none_or(|c| c.contains(*k)))
+        .cloned()
+        .collect()
+}
+
+/// First pool index from `start` (wrapping) that is neither `current` nor already `used` by another
+/// display in this rotation, relaxing those rules in turn when the pool is too small.
+fn pick_next(keys: &[&str], start: usize, current: &str, used: &[usize]) -> Option<usize> {
+    let order = || (0..keys.len()).map(|i| (start % keys.len() + i) % keys.len());
+    order()
+        .find(|i| keys[*i] != current && !used.contains(i))
+        .or_else(|| order().find(|i| keys[*i] != current))
+        .or_else(|| order().next())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::UI_BROWSER_ARGS;
+    use super::*;
 
     #[test]
     fn ui_browser_args_stay_under_webview2_length_limit() {
@@ -2230,5 +2282,60 @@ mod tests {
             "UI_BROWSER_ARGS length {} risks WebView2 0x80070490",
             UI_BROWSER_ARGS.len()
         );
+    }
+
+    const D1: &str = r"\\.\DISPLAY1";
+    const D2: &str = r"\\.\DISPLAY2";
+
+    fn settings(mode: &str, default_monitor: &str, assigned: &[&str]) -> AppSettings {
+        let mut s = AppSettings {
+            display_mode: mode.to_string(),
+            default_monitor: default_monitor.to_string(),
+            ..AppSettings::default()
+        };
+        for key in assigned {
+            s.set_monitor_wallpaper(*key, PathBuf::from("wallpaper"));
+        }
+        s
+    }
+
+    #[test]
+    fn rotation_advances_each_assigned_connected_display() {
+        let both: BTreeSet<String> = [D1, D2].map(String::from).into();
+        let only_first: BTreeSet<String> = [D1.to_string()].into();
+        let s = settings("per_monitor", "default", &[D1, D2]);
+        assert_eq!(rotation_targets(&s, Some(&both)), [D1, D2]);
+        assert_eq!(rotation_targets(&s, None), [D1, D2]);
+        assert_eq!(rotation_targets(&s, Some(&only_first)), [D1]);
+        // No assigned display attached: leave the assignments alone instead of using "default".
+        let s = settings("per_monitor", "default", &[D2]);
+        assert!(rotation_targets(&s, Some(&only_first)).is_empty());
+    }
+
+    #[test]
+    fn rotation_keeps_single_target_outside_independent_displays() {
+        for (mode, default_monitor, assigned, expected) in [
+            ("per_monitor", "default", vec![], "default"),
+            ("per_monitor", "default", vec!["default"], "default"),
+            ("per_monitor", D1, vec![D1, D2], D1),
+            ("clone", "default", vec!["default"], "default"),
+            ("span", "default", vec!["default"], "default"),
+        ] {
+            let s = settings(mode, default_monitor, &assigned);
+            assert_eq!(rotation_targets(&s, None), [expected]);
+        }
+    }
+
+    #[test]
+    fn pick_next_avoids_repeats_and_duplicates_until_pool_is_too_small() {
+        let keys = ["a", "b", "c"];
+        assert_eq!(pick_next(&keys, 0, "a", &[]), Some(1));
+        assert_eq!(pick_next(&keys, 1, "a", &[1]), Some(2));
+        assert_eq!(pick_next(&keys, 5, "", &[]), Some(2));
+        assert_eq!(pick_next(&keys, usize::MAX, "", &[]), Some(0));
+        // Two wallpapers, the only alternative is taken: a duplicate beats not rotating.
+        assert_eq!(pick_next(&keys[..2], 0, "a", &[1]), Some(1));
+        assert_eq!(pick_next(&keys[..1], 7, "a", &[0]), Some(0));
+        assert_eq!(pick_next(&[], 0, "a", &[]), None);
     }
 }
